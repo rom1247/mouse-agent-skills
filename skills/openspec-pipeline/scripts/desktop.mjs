@@ -1,0 +1,100 @@
+// Read-only preflight for a native ZCode session. Never dispatch an agent or a CLI.
+import fs from 'node:fs';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { changedFiles, hash, refuse, Refusal } from './workspace.mjs';
+
+function git(cwd, ...args) {
+  return execFileSync('git', ['--no-optional-locks', ...args], {
+    cwd, encoding:'utf8', stdio:['ignore','pipe','pipe'], maxBuffer:64*1024*1024
+  }).trimEnd();
+}
+
+function readState(root, file, change) {
+  const full = path.join(root, file);
+  if (!fs.existsSync(full)) return null;
+  if (fs.realpathSync(full) !== full) refuse('invalid-state-path');
+  const state = JSON.parse(fs.readFileSync(full,'utf8').replace(/^\uFEFF/, ''));
+  if (state?.changeName !== change || typeof state.phase !== 'string' || !Object.hasOwn(actions,state.phase) ||
+      (state.mode !== undefined && !['normal','idle'].includes(state.mode)) ||
+      (state.requireDelivery !== undefined && typeof state.requireDelivery !== 'boolean') ||
+      (state.inFlight != null && (typeof state.inFlight !== 'object' || Array.isArray(state.inFlight))) ||
+      !Array.isArray(state.completedBatches)) refuse('invalid-state');
+  return state;
+}
+
+// Index changes, tracked edits and new files all invalidate earlier evidence.
+// State and reports are written after each checkpoint, so exclude those two paths.
+function fingerprint(root, dir) {
+  const exclude = [dir+'workflow-state.json',dir+'pipeline-report.md'];
+  const changes = git(root,'status','--porcelain=v2','--no-renames','--untracked-files=all','-z',
+    '--','.',...exclude.map(f=>':(exclude)'+f));
+  const files = changedFiles(changes.split('\0'),root);
+  return hash(JSON.stringify([git(root,'rev-parse','HEAD'),...files]));
+}
+
+const actions = {
+  INIT:'plan', ARTIFACTS_READY:'review-spec', SPEC_PAUSED:'await-confirmation',
+  REVIEW_PASSED:'apply', APPLYING:'resume-batches', APPLIED:'regression',
+  REGRESSION_PASSED:'review-code', CODE_REVIEW_PASSED:'delivery-checks',
+  ABORTED:'resolve-blocker', COMPLETED:'done'
+};
+
+function inspect(change, mode, flag, ...extra) {
+  if (!/^[a-zA-Z0-9][\w-]*$/.test(change ?? '') || !['normal','idle'].includes(mode) ||
+      (flag !== undefined && (flag !== '--deliver' || mode !== 'normal')) || extra.length)
+    refuse('usage');
+  if (process.env.PIPELINE_RUNNING) refuse('nested');
+  const dir = 'openspec/changes/'+change+'/';
+  const file = dir+'workflow-state.json';
+  const branch = 'pipeline/'+change;
+  const trees = git('.','worktree','list','--porcelain','-z').split('\0\0')
+    .filter(Boolean).map(entry=>{
+      const [location,...fields] = entry.split('\0');
+      return {root:location.slice('worktree '.length),fields};
+    });
+  const primary = fs.realpathSync(trees[0].root);
+  const linked = trees.filter(tree=>tree.fields.includes('branch refs/heads/'+branch));
+  if (linked.length > 1 || linked[0] === trees[0]) refuse('ambiguous-worktree');
+  if (trees.slice(1).some(tree=>tree !== linked[0] && fs.existsSync(path.join(tree.root,file))))
+    refuse('ambiguous-worktree');
+  const root = linked.length ? fs.realpathSync(linked[0].root) : primary;
+  const cwd = fs.realpathSync(git('.','rev-parse','--show-toplevel'));
+  if (cwd !== root && cwd !== primary) refuse('unrelated-worktree');
+  const gitDir = git(root,'rev-parse','--absolute-git-dir');
+  if (fs.existsSync(path.join(gitDir,'pipeline.sqlite'))) refuse('local-runner-worktree');
+  const state = readState(root,file,change);
+  const handoff = mode === 'idle' || state?.requireDelivery === true || state?.mode === 'idle';
+  const result = {mode,root,branch,review:mode === 'idle' ? 'serial-foreground' : 'parallel-if-available',
+    phase:state?.phase ?? null,requireDelivery:handoff,completedBatches:state?.completedBatches ?? [],
+    inFlight:state?.inFlight ?? null};
+  if (root === primary) {
+    if (state?.phase === 'COMPLETED') return {...result,action:'done'};
+    if (state?.worktreePath || (state && !['INIT','ARTIFACTS_READY','SPEC_PAUSED','REVIEW_PASSED','ABORTED'].includes(state.phase)) ||
+        git(root,'branch','--list',branch)) refuse('missing-worktree');
+    if (state && ['SPEC_PAUSED','ABORTED'].includes(state.phase))
+      return {...result,action:actions[state.phase]};
+    return {...result,action:'prepare-worktree'};
+  }
+  if (!state || state.worktreeBranch !== branch || !path.isAbsolute(state.worktreePath || '') ||
+      fs.realpathSync(state.worktreePath) !== root ||
+      git(root,'branch','--show-current') !== branch) refuse('workspace-mismatch');
+  if (state.phase === 'COMPLETED') return {...result,action:'done'};
+  if (git(root,'rev-parse','HEAD') !== state.baseSha) refuse('head-changed');
+  const digest = fingerprint(root,dir);
+  let action = actions[state.phase];
+  if (handoff && !flag && action === 'delivery-checks') action = 'handoff';
+  if (!['await-confirmation','resolve-blocker'].includes(action)) {
+    if (state.inFlight) action = 'reconcile';
+    else if (state.digest !== digest && (state.phase !== 'INIT' || state.digest != null))
+      action = 'revalidate';
+  }
+  return {...result,action,digest};
+}
+
+try {
+  console.log(JSON.stringify(inspect(...process.argv.slice(2))));
+} catch (err) {
+  console.log(JSON.stringify({error:err instanceof Refusal ? err.message : 'inspect-failed'}));
+  process.exitCode = 1;
+}

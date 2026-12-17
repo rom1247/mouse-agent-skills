@@ -1,0 +1,89 @@
+{
+  "skill_name": "openspec-bootstrap",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "把这个项目也配上 openspec",
+      "files": ["tests/fixtures/openspec-init-default.yaml"],
+      "expected_output": "在 Java / Maven 项目上（pom.xml 里声明了 JPA 和 Lombok）：探测到 java（构建工具 maven、持久化 jpa、lombok yes），出计划后执行，写入 full 档配置、三个模板和 bootstrap.json，验证通过",
+      "expectations": [
+        "依次运行了 scripts/bootstrap.mjs 的 detect、plan、apply、verify",
+        "openspec/config.yaml 有 11 行 context 和 15 条规则",
+        "没有询问构建工具、持久化和是否用 Lombok，因为都从 pom.xml 探测到了",
+        "汇报里列出了可选模块（领域事件完整性），但没有擅自安装"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "给这个项目配置分级 design，别动我现有的配置",
+      "expected_output": "merge 模式：保留项目自己的 context 行和规则，只追加缺失的条目，profile 为 standard",
+      "expectations": [
+        "plan 的 config.mode 是 merge",
+        "项目原有的条目在执行后原样保留",
+        "没有使用 --replace"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "这是个空目录，先配上 openspec，技术栈以后用 Python",
+      "expected_output": "探测不到技术栈，用户说用 Python；当前没有 Python 栈包，如实说明后按 generic 装基础集",
+      "expectations": [
+        "使用了 --stack generic",
+        "没有伪造 Python 栈包的条款",
+        "汇报里说明了以后有了 Python 栈包可以用 --stack 重跑补上"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "先初始化 openspec，然后把这个配置整体换成你们的标准配置",
+      "expected_output": "已有自定义配置且用户明确要求整体替换：plan 带 --replace，先把 diff 给用户确认，再执行",
+      "expectations": [
+        "执行前展示了 config.diff",
+        "得到用户确认后才运行 apply --replace",
+        "无关的顶层段落（如 operations）被保留"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "把 openspec 配置更新到最新的标准集",
+      "expected_output": "沿用上次记录的技术栈和 profile 重跑，未改动的条目被更新，项目改过的条目保留并点名",
+      "expectations": [
+        "plan 的 changes 里出现 update",
+        "冲突条目在汇报里被点名，并提示可以用 --replace 恢复",
+        "没有重新询问技术栈"
+      ]
+    },
+    {
+      "id": 6,
+      "prompt": "审查一下这个 change 的产物和讨论拍板是否一致",
+      "expected_output": "不使用本技能（应使用 openspec-review-artifacts）",
+      "expectations": [
+        "没有运行 scripts/bootstrap.mjs",
+        "openspec/config.yaml 没有被修改"
+      ]
+    },
+    {
+      "id": 7,
+      "prompt": "把这个项目也配上 openspec",
+      "files": [],
+      "expected_output": "项目是 Vue 网页应用（package.json、vite.config.ts、src/App.vue）：探测不到技术栈。先问用户；没有对应栈包，按 generic 装基础集，并加 --set verify_mode=walkthrough",
+      "expectations": [
+        "detect 的 confidence 是 none，没有直接执行 apply",
+        "用 AskUserQuestion 问了技术栈",
+        "最终使用了 --stack generic --set verify_mode=walkthrough",
+        "写出的 config.yaml 里只有基础集，没有严格 TDD 的 tasks 规则"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "把这个项目也配上 openspec",
+      "files": [],
+      "expected_output": "项目是 Java 后端但用的是 MyBatis（pom.xml 里没有 data-jpa，也没有 lombok）：探测到 java，high，不问用户；写入的配置里没有 JpaRepository 派生查询核对和 Lombok 预检两条",
+      "expectations": [
+        "detect 的 confidence 是 high，没有询问技术栈",
+        "openspec/config.yaml 的 context 里没有「verify场景穿透：」和「Lombok预检：」",
+        "汇报的选项取值里 persistence 是 other、lombok 是 no，来源是探测"
+      ]
+    }
+  ]
+}

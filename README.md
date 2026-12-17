@@ -1,1 +1,330 @@
 # mouse-agent-skills
+
+围绕 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 沉淀的一组 Agent Skills，把 spec-driven 开发里「讨论收口 → 分级设计 → 一致性对账 → 隔离实施 → 双审查 → 合回主分支」这条链路固化成可复用的技能。主要在 Claude Code 和 ZCode 里使用，技能文本为简体中文。
+
+- **用户级技能**：装一次，所有项目可用。
+- **项目侧只带配置**：`openspec/config.yaml` 和 `openspec/templates/`，以及 `openspec-bootstrap` 记录本次选择的 `openspec/bootstrap.json`，随项目提交。
+
+## 技能一览
+
+| 技能 | 作用 | 典型触发语 |
+| --- | --- | --- |
+| [`openspec-bootstrap`](skills/openspec-bootstrap/SKILL.md) | 把 OpenSpec 纪律配置装进项目：探测技术栈（目前只有 Java 后端），生成 `config.yaml`（分级 design 规则、TDD tasks 规则、编辑预检等），分发三级 design 模板。新项目从 `openspec init` 起一次配齐；已有项目按键增量合并，不动项目自己的配置 | 「初始化 openspec」「把这个项目也配上」「配置分级 design」 |
+| [`openspec-finalize-explore`](skills/openspec-finalize-explore/SKILL.md) | explore 讨论结束后**收口**：把决策与证据整理成八节 `explore.md`（拍板表、调研事实库等）并判级。只收口，不写 design | 「收口」「保存探索结果」 |
+| [`openspec-ff-plan`](skills/openspec-ff-plan/SKILL.md) | **一站式规划**：收口后在同一会话接着落 proposal / design / specs / tasks，design 按判级套对应模板 | 「收口并落产物」「一站式出方案」 |
+| [`openspec-review-artifacts`](skills/openspec-review-artifacts/SKILL.md) | **上游对账**（只读）：逐条检查 explore 拍板 → design → specs → tasks 三条传递链，列出断裂清单 | 「审查 openspec」「检查变更产物」 |
+| [`openspec-pipeline`](skills/openspec-pipeline/SKILL.md) | **端到端自动流水线**：worktree 隔离 → 收口对账 → 分批干净上下文实施 → 回归门禁 → 双审查员 → 安全合回主分支 → 交付报告。不自动 archive | 「跑 pipeline」「隔离跑完并合回主分支」 |
+
+贯穿全局的三条约定：
+
+- **拍板是权威快照**。`explore.md` 里的拍板结论，design 不得推翻，被否决的路线不得复活。`openspec-review-artifacts` 按这条对账，`openspec-pipeline` 用它过滤审查误报。
+- **design 分级**。收口时判小 / 中 / 大，design 按级别套 `design-small.md`、`design-medium.md`、`design-large.md`。
+- **自动化不越过人**。`openspec-pipeline` 普通完整流程默认推进至安全合回，业务拍板和 `openspec archive` 留给人。需要时加 `--pause-after-spec`，在规格阶段后停下来等确认。
+
+## ZCode 桌面版普通任务和闲时任务
+
+同一个 `openspec-pipeline` 技能共用规格、批次、测试、双审查与 `workflow-state.json`。将下面的 `sample` 换成变更名。建议先在普通会话把关键决策收口到 `explore.md`。
+
+| 在哪里发起 | 任务指令 | 运行与交付 |
+| --- | --- | --- |
+| 普通对话 | `$openspec-pipeline sample --mode normal` | 原生子智能体，可并行审查。新任务默认安全合回 |
+| 客户端创建闲时任务 | `$openspec-pipeline sample --mode idle` | 前台串行，按批保存进度。双审查后停在报告，保留 worktree |
+| 普通对话查看进度 | `$openspec-pipeline sample --mode normal 只查看进度` | 只读，不触发执行 |
+| 普通对话接手闲时任务 | `$openspec-pipeline sample --mode normal --deliver` | 复核断点和交付条件，符合条件才提交并快进合回。省略 `--deliver` 可续跑但不合回 |
+
+参数是给技能的指令。只有通过 ZCode 的闲时入口提交才能使用闲时队列。保持客户端运行、电脑唤醒，避免同一变更并发执行。超时后新建闲时任务，使用相同项目、变更名和指令。任务会先核查中断的操作和文件变化。闲时不会自动重排，主动追加消息按普通会话计费。详见 [桌面运行与续跑规则](skills/openspec-pipeline/references/zcode-desktop.md) 和 [ZCode 闲时任务](https://zcode.z.ai/cn/docs/idle-time-tasks)。
+
+[ZCode 支持的技能目录](https://zcode.z.ai/cn/docs/skill) 包括 `~/.zcode/skills/` 和 `.agents/skills`。安装或更新时复制整个技能目录（含 `scripts/` 和 `references/`），在新会话用 `$` 检查技能及下方依赖，避免同名旧副本遮蔽新版。
+
+## 独立 CLI、主会话进度卡片和看板
+
+[独立调度器](skills/openspec-pipeline/references/local-runner.md) 支持 Claude Code 和 ZCode 普通 CLI。用 Node.js 22.20+ 内置 SQLite 保存断点，无需额外安装数据库。启动后可释放主会话。完整计划从已提交的 `explore.md` 和授权任务表开始，自动建 worktree、补规格、严格校验、对账、逐任务执行和验收、全量回归、双审查、限轮修复与复验，最后出具报告。只有明确配置 `delivery: "ff-only"` 才会尝试提交并快进合回；`review` 保留现场。旧计划没有 `pipeline` 字段，仍只执行逐任务验收。
+
+在目标仓库主目录执行。先按[完整计划示例和测试回执协议](skills/openspec-pipeline/references/local-runner.md#操作指南)准备项目外的计划文件。保留技能的 `scripts/`、`assets/` 和 `references/` 目录。
+
+```powershell
+$scripts = "$HOME/.agents/skills/openspec-pipeline/scripts"
+$run = node "$scripts/runner.mjs" launch "D:/plans/sample.json" --detach | ConvertFrom-Json
+$run.progress.card
+node "$scripts/progress.mjs" card $run.root
+```
+
+**v3.1 主会话卡片**。在主会话说“用独立 CLI 跑 sample，每 10 分钟汇总进度，遇到阻塞或完成时通知我”。新计划在顶层设置 `"progress": {"enabled": true, "intervalMinutes": 10, "target": "auto"}`。启动时展示首卡，后续追加 Markdown 更新，默认跳过没有变化的汇总。旧计划无需改动，仍可用 card 查询。PowerShell 示例的最后一行用于以后手动刷新。
+
+| 发起会话 | 推荐配置 | 更新方式 |
+| --- | --- | --- |
+| Orca 原生聊天 | `orca` 或 `auto` | 调度器向原聊天排队发消息 |
+| Claude Code | `claude` | 主会话用 Monitor 监听变化，或用 /loop 定时查询 |
+| ZCode 普通任务 | `zcode` | 会话内定时任务合并读取最新进度 |
+| 只需本机记录 | `local` | 手动查询或使用独立看板 |
+
+按[主会话接入说明](skills/openspec-pipeline/references/progress.md)启用对应方式。Claude Code 和 ZCode 需要宿主的监听或定时能力。自动消息与定时回合可能消耗模型额度。原生 ZCode 闲时流程仍使用桌面断点。
+
+**可选 Web 看板**。运行 `node "$scripts/dashboard.mjs"`，打开终端打印的本机网址。看板每 3 秒读取各个 worktree 的独立 CLI 记录，支持按状态筛选、查看验收明细、阶段、停止原因、模型用量和可选桌面通知。可重复指定 `--repo <仓库路径>` 汇总多个项目；改用 `--json` 可在主会话一次查询。看板只读，不读取桌面模式的 JSON 断点，也不调用模型。关闭看板不会停止独立调度器。
+
+## 它们如何配合
+
+```text
+项目级（每个项目做一次）
+  新项目 / 已有项目 → openspec-bootstrap（探测技术栈；新项目直接写入，已有项目按键增量合并）
+                      写入 openspec/config.yaml 和 openspec/templates/design-{small,medium,large}.md
+
+change 级（每个需求走一遍）
+  explore 讨论
+      ↓
+  ① 收口    openspec-finalize-explore  → explore.md（八节证据 + 判级：小 / 中 / 大）
+      ↓
+  ② 落产物  openspec-ff-change（官方） → proposal / design / specs / tasks
+      ↓
+  ③ 对账    openspec-review-artifacts  → explore 拍板 → design → specs → tasks，逐链查断裂（按需）
+      ↓
+  ④ 实施    openspec-apply-change（官方）
+      ↓
+  ⑤ 验证    openspec-verify-change（官方）
+      ↓
+  openspec archive（人工执行）
+
+  openspec-ff-plan  = ① + ②，在同一个会话里连着跑
+  openspec-pipeline = 完整流程包含 ① 至 ⑤、回归、双审查和报告。
+                      ZCode 桌面从规划开始隔离，闲时保留现场，普通任务可安全合回
+```
+
+| 场景 | 需要同时可见的技能 |
+| --- | --- |
+| `openspec-ff-plan` | `openspec-finalize-explore`（本仓库）、`openspec-ff-change`（官方） |
+| `openspec-pipeline` | `openspec-ff-plan`、`openspec-review-artifacts`（本仓库）；`openspec-apply-change`、`openspec-verify-change`（官方）；Claude Code 内置的 `code-review`，没有时改用自带的 `references/bug-review-prompt.md` |
+| design 分级 | 不靠技能，靠**项目里**跑过 `openspec-bootstrap`。没跑过的话，design 退回 CLI 默认骨架 |
+
+## 环境要求
+
+| 依赖 | 说明 |
+| --- | --- |
+| OpenSpec CLI | 本套技能按 2.2.0 的命令行行为编写。安装：`npm install -g @fission-ai/openspec` |
+| OpenSpec 官方技能集 | `openspec-ff-change`、`openspec-apply-change`、`openspec-verify-change` 等不在本仓库，需要与本仓库的技能同时可见，见下方命令 |
+| Git | `openspec-pipeline` 依赖 `git worktree` |
+| Node.js | 运行 OpenSpec CLI 和 `npx skills`。`openspec-bootstrap` 的脚本需要 22.20+，与 OpenSpec CLI 的要求一致 |
+
+官方技能集随 `openspec init` 安装，推荐装到用户级：
+
+```bash
+openspec init --scope global --tools claude
+```
+
+- `--scope global` 把 11 个官方技能装进 `~/.agents/skills/`，并在 `~/.claude/skills/` 建好链接，所有项目可用。只想装进某个项目，就改成 `--scope project`。
+- 要同时给多个 agent 装，用引号包住逗号列表：`--tools "claude,zcode"`。在 PowerShell 里不加引号会被拆成多个参数，报 `Invalid tool(s)`。
+- 推荐用户级的原因：`openspec-bootstrap` 初始化新项目时，只给当前 agent 装官方技能。有了用户级这份，换一个 agent 也能看到它们。
+
+## 安装
+
+两种方式选一种，都能让 Claude Code 看到这 5 个技能。
+
+| | 方式一：`skills` CLI | 方式二：手动 |
+| --- | --- | --- |
+| 适合 | 想一条命令装好、以后一条命令更新 | 仓库私有且本机没配 GitHub 鉴权，或想自己掌控目录 |
+| 更新 | `npx skills update -g` | `git pull` 后重跑安装的第 ② 步 |
+
+### 方式一：skills CLI
+
+```bash
+npx skills add rom1247/mouse-agent-skills --list                 # 可选：先看有哪些技能
+npx skills add rom1247/mouse-agent-skills -g -a claude-code -y
+```
+
+| 参数 | 含义 |
+| --- | --- |
+| `-g` | 装到用户级，所有项目可用 |
+| `-a claude-code` | 让 Claude Code 能看到。还要给别的 agent 用，就再加 `-a <agent 名>` |
+| `-y` | 跳过确认，安装全部技能。只装其中几个时去掉它，改用 `-s <技能名>`，可重复 |
+
+- 仓库是私有的话，需要本机已配置 GitHub 鉴权，否则用方式二。
+- 落盘位置（`skills` CLI 1.11.0 实测）：只给 Claude Code 一个 agent 装时，技能直接复制到 `~/.claude/skills/<技能名>/`。同时装多个 agent 时，装进通用目录 `~/.agents/skills/`，`~/.claude/skills/` 里放的是指向它的链接。
+- 想让团队按项目共用：把 `-g` 换成 `-p`，技能装进当前项目。把生成的 `skills-lock.json` 提交后，队友在项目里执行 `npx skills install` 即可还原。
+
+### 方式二：手动
+
+技能实体放在 `~/.agents/skills/<技能名>/`，这是跨 agent 共用的技能仓库。再在 Claude Code 的个人技能目录 `~/.claude/skills/<技能名>` 建一个指回它的链接，因为 Claude Code 只扫后一个目录。Windows 上链接用 Junction，不需要管理员权限。
+
+**Windows（PowerShell）**
+
+```powershell
+# ① 克隆仓库，位置随意
+$repo = "D:\dev\mouse-agent-skills"
+git clone https://github.com/rom1247/mouse-agent-skills.git $repo
+
+# ② 复制进技能仓库，并给 Claude Code 建链接。可重复执行
+$store  = "$HOME\.agents\skills"
+$claude = "$HOME\.claude\skills"
+New-Item -ItemType Directory -Force $store, $claude | Out-Null
+Copy-Item "$repo\skills\*" $store -Recurse -Force
+Get-ChildItem "$repo\skills" -Directory | ForEach-Object {
+    $link = Join-Path $claude $_.Name
+    if (-not (Test-Path $link)) {
+        New-Item -ItemType Junction -Path $link -Target (Join-Path $store $_.Name) | Out-Null
+    }
+}
+```
+
+**macOS / Linux**
+
+```bash
+# ① 克隆仓库，位置随意
+repo="$HOME/mouse-agent-skills"
+git clone https://github.com/rom1247/mouse-agent-skills.git "$repo"
+
+# ② 复制进技能仓库，并给 Claude Code 建链接。可重复执行
+mkdir -p ~/.agents/skills ~/.claude/skills
+cp -R "$repo/skills/." ~/.agents/skills/
+for d in "$repo"/skills/*/; do
+    name=$(basename "$d")
+    [ -e "$HOME/.claude/skills/$name" ] || ln -s "$HOME/.agents/skills/$name" "$HOME/.claude/skills/$name"
+done
+```
+
+走 SSH 的话，把克隆地址换成 `git@github.com:rom1247/mouse-agent-skills.git`。Windows 上请在 PowerShell 里执行，不要用 Git Bash 的 `ln -s`，它生成的链接原生程序看不到。
+
+## 更新
+
+### 方式一：skills CLI
+
+```bash
+npx skills update -g                        # 更新全部用户级技能
+npx skills update openspec-pipeline -g      # 只更新指定技能，可写多个
+```
+
+`npx skills update -g` 会连带更新其他来源的用户级技能。仓库里新增了技能时，重跑安装命令即可，已装的会更新到最新版。
+
+### 方式二：手动
+
+```powershell
+git -C "D:\dev\mouse-agent-skills" pull     # 换成你的克隆位置，然后重跑安装的第 ② 步
+```
+
+```bash
+git -C "$HOME/mouse-agent-skills" pull      # 换成你的克隆位置，然后重跑安装的第 ② 步
+```
+
+链接一直指向技能仓库，不用重建。上游删除或改名了技能时，旧目录不会自动清理，需要手动删掉 `~/.agents/skills/<旧技能名>` 和 `~/.claude/skills/<旧技能名>`。
+
+两种方式都一样：技能在会话启动时加载，更新后重启会话或执行 `/reload-skills` 才生效。
+
+## 装完之后：给项目配分级工作流
+
+技能是用户级的，但生成 design 时读的是**项目里** `openspec/config.yaml` 的 rules。所以每个要用这套流程的项目，还要做一次项目级配置。在项目里开一个会话，说「初始化 openspec」或「把这个项目也配上」，会触发 `openspec-bootstrap`。它按项目状态决定怎么做：
+
+| 项目状态 | 行为 | 默认 profile |
+| --- | --- | --- |
+| 没有 `openspec/`，或只有 init 默认配置 | 跑 `openspec init`，写入完整配置和模板 | `full` |
+| `config.yaml` 已有自定义内容 | 按键增量合并，不动已有条目 | `standard` |
+
+- **技术栈**：自动探测 Java 后端，判断不了会问你，也可以直接说。没有对应技术栈包的项目（Python、Go、前端等）只装基础集；界面类项目（网页、小程序、App）说一句「按走查验收」，tasks 规则就不按严格 TDD 规划。
+- **栈内差异**：Java 项目用到 JPA、Lombok 与否，按构建文件里有没有声明来定，用到才写对应的核对条款。
+- **选装模块**：领域事件完整性。默认不装，提一句就会加上。
+- **重复执行**：幂等。技能升级后重跑，项目没改过的条目会更新，项目改过的保留并提示。
+- **选择落盘**：`openspec/bootstrap.json` 记录技术栈、profile、模块和条目指纹，随项目提交。
+
+想自己确认，在项目里执行（路径换成技能的安装位置）：
+
+```bash
+node "$HOME/.agents/skills/openspec-bootstrap/scripts/bootstrap.mjs" verify . --change <已有的 change 名>
+```
+
+`ok` 为 true，说明 OpenSpec 实际下发的规则与计划一致。
+
+## 验证与排查
+
+**确认已加载**：新开一个 Claude Code 会话，输入 `/openspec-`，补全列表里应出现 `openspec-bootstrap`、`openspec-ff-plan` 等 5 个技能。
+
+手动安装的，还可以确认链接到位。下面命令的输出里，这 5 个技能的 `LinkType` 应为 `Junction`，`Target` 在 `~\.agents\skills\` 下。
+
+```powershell
+Get-ChildItem "$HOME\.claude\skills\openspec-*" -Force | Select-Object Name, LinkType, Target
+```
+
+**常见问题**
+
+- **技能不在列表里**。Claude Code 只扫 `~/.claude/skills/`，不扫 `~/.agents/skills/`，技能在前者缺失就对 Claude Code 不存在。补一条链接，再执行 `/reload-skills`：
+
+  ```powershell
+  New-Item -ItemType Junction -Path "$HOME\.claude\skills\<技能名>" -Target "$HOME\.agents\skills\<技能名>"
+  ```
+
+- **`openspec-ff-plan` 找不到 `openspec-ff-change`，或 `openspec-pipeline` 跑不起来**。官方技能集没装，或当前 agent 看不到它，回到「环境要求」。
+- **design 没按分级模板生成**。当前项目没装分级配套，见上一节。
+- **`openspec init --tools a,b` 报 `Invalid tool(s)`**。逗号列表要用引号包住：`--tools "a,b"`。
+
+## 卸载
+
+方式一装的，按技能名卸载：
+
+```bash
+npx skills remove openspec-pipeline -g
+```
+
+方式二装的，先删链接，再删技能目录：
+
+```powershell
+$n = 'openspec-pipeline'
+(Get-Item -Force "$HOME\.claude\skills\$n").Delete()      # 只删链接本身
+Remove-Item -Recurse -Force "$HOME\.agents\skills\$n"     # 再删技能目录
+```
+
+```bash
+rm  ~/.claude/skills/openspec-pipeline          # 末尾不要带斜杠
+rm -r ~/.agents/skills/openspec-pipeline
+```
+
+## 目录结构
+
+```text
+skills/
+├── openspec-bootstrap/
+│   ├── SKILL.md                          # 只有流程和参数说明
+│   ├── assets/
+│   │   ├── base/                         # 基础集：context.json 与 rules.json，每条带 key
+│   │   ├── stacks/                       # 技术栈包：目前只有 java.json
+│   │   ├── modules/                      # 选装模块：domain-events
+│   │   └── templates/                    # 三级 design 模板，占位符默认值在 vars.json
+│   ├── scripts/bootstrap.mjs             # detect / plan / apply / verify
+│   └── evals/evals.json                  # 技能的评测用例
+├── openspec-finalize-explore/SKILL.md
+├── openspec-ff-plan/SKILL.md
+├── openspec-review-artifacts/SKILL.md
+└── openspec-pipeline/
+    ├── SKILL.md
+    ├── scripts/                         # 调度、阶段、交付、回执、工作区校验、桌面预检与看板服务
+    ├── assets/                          # 本机看板 HTML、CSS、JavaScript
+    ├── references/zcode-desktop.md       # 桌面普通和闲时任务、断点及交付
+    ├── references/local-runner.md        # 本地调度设计、操作与验收契约
+    ├── references/progress.md            # 主会话 Markdown 卡片和通知接入
+    └── references/bug-review-prompt.md   # 没有内置 code-review 时，审查员 B 用的提示词
+tests/
+├── fixtures/                             # OpenSpec CLI 默认配置样本
+├── openspec-bootstrap/bootstrap.test.mjs
+└── openspec-pipeline/                    # 桌面预检、CLI、全流程与看板测试
+```
+
+新增技能时，在 `skills/<技能名>/` 下放 `SKILL.md`（frontmatter 至少写 `name` 和 `description`）和附属文件。提交推送后，各机器按「更新」一节同步。
+
+## 开发与测试
+
+在仓库根目录执行：
+
+```bash
+node --test
+```
+
+`tests/openspec-pipeline/full.test.mjs` 使用真实 Git、OpenSpec CLI 和模拟模型，在临时仓库验证完整调度、暂停恢复、限轮修复与快进合回。`tests/openspec-pipeline/progress.test.mjs` 使用模拟时钟和会话验证卡片、通知策略、目标绑定和增量读取。看板测试使用临时 SQLite 和本机 HTTP，不访问外部模型。
+
+`openspec-bootstrap` 的测试覆盖技术栈探测、配置写入与合并、规则和模板更新、结果校验，以及不同技术栈、档位和选装模块下的规则组合。本机装了 OpenSpec CLI 时，会额外用真实 CLI 读回校验；没装则跳过这一项。需要 Node.js 22.20+。
+
+单独验证桌面预检可运行 `node --test tests/openspec-pipeline/desktop.test.mjs`，覆盖跨会话定位、中断核查、文件变化、交付限制和两种断点的隔离。单独验证调度器可运行 `node --test tests/openspec-pipeline/runner.test.mjs`。测试使用临时本地 Git 副本、独立 worktree 和模拟子进程，覆盖两套 CLI 的普通与流式回执、权限拒绝、互斥、崩溃恢复、限流、验收及增量统计，不调用模型或提交真实闲时任务。
+
+给 `openspec-bootstrap` 加一个技术栈：
+
+1. 先在一个真实项目里手工把 config 打磨到位，跑过几个 change。
+2. 把打磨结果分三类：通用的进 `assets/base/`，栈特有的进栈包，项目特有的不进包。
+3. 在 `assets/stacks/` 下新增 `<id>.json`，写清探测信号、选项、要追加或覆盖的条款、模板占位符取值。探测信号有三条约定：
+   - 这个栈特有的文件（比如某个框架独有的配置文件）标 `"strong": true`。没命中任何 strong 信号的栈分数再高也不直接采用，会先问用户。
+   - 能从构建文件看出来的依赖（如 JPA、Lombok）用 `contains` 做内容匹配，不问用户；选项取值可以直接当条款的 `when` 条件，用到才写那一条。
+   - 只属于某一个人、跟项目无关的规则（比如个人的计费套餐）不进栈包，放进自己的用户级指令。
+4. 跑 `node --test`，再按 SKILL.md 的流程在真实项目上走一遍。

@@ -1,0 +1,43 @@
+[
+  {
+    "key": "语言：所有产出物",
+    "text": "语言：所有产出物必须使用{{language}}."
+  },
+  {
+    "key": "复述rules：",
+    "text": "复述rules：对于每一个artifact，执行指令'openspec instructions xxxx'后，开始编写前，复述该 artifact 对应的 rules；如果没有则不需要复述."
+  },
+  {
+    "key": "反思优化：",
+    "text": "**反思优化：完成每个artifact后，反思是否有需要优化的，有则进行优化.**"
+  },
+  {
+    "key": "编辑预检：",
+    "text": "编辑预检：每轮编辑批次前完成——连锁改动核对（改签名、字段或接口时，连同所有调用点、绑定与测试夹具一起改）、Edit 替换后核对未吞相邻成员、测试夹具与片段文件先草稿合成再落文件."
+  },
+  {
+    "key": "apply纪律：",
+    "profile": "full",
+    "text": "apply纪律：实施阶段\"不重开方案\"——发现 design/specs 与代码事实矛盾或需要调整方案时，不得静默修改方案继续实施，必须暂停向用户确认；确认后先回相应产物（design/specs）修订，再继续实施."
+  },
+  {
+    "key": "verify后审查：",
+    "profile": "full",
+    "text": "verify后审查：verify 通过后，检查可用技能列表中是否真实存在 code-review（用户级技能已安装且未被禁用）；存在则调用它执行双轴审查：Standards 轴对照 AGENTS.md 各分层规范与通用坏味道基线、Spec 轴对照本 change 的 specs，审查完整 diff；不存在则向用户说明并跳过此步，不阻塞流程."
+  },
+  {
+    "key": "apply装载：",
+    "profile": "full",
+    "text": "apply装载：apply 开始实施前，检查可用技能列表是否存在 tdd；存在则先调用其装载参考（好测试标准与反模式），再按 tasks 的红绿重构执行."
+  },
+  {
+    "key": "诊断纪律：",
+    "profile": "full",
+    "text": "诊断纪律：实施中遇到难以定位的缺陷（非本任务目标）时，若存在 diagnosing-bugs 技能则先走其诊断循环（先建立能变红的反馈回路，再假设、插桩、修复），不得盲改瞎试."
+  },
+  {
+    "key": "design深模块词汇：",
+    "profile": "full",
+    "text": "design深模块词汇：design 判级为「大」时，若存在 codebase-design 技能，则在撰写实现位置映射表/seam 取舍前先调用其装载深模块词汇（module/interface/depth/seam/adapter）参考."
+  }
+]

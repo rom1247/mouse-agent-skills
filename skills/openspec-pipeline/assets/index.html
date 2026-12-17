@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenSpec · 流水线看板</title>
+<link rel="stylesheet" href="/board.css"><script src="/board.js" defer></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#176959"/><path d="M8 11h10a5 5 0 0 1 5 5v5M8 21h5a5 5 0 0 0 5-5v-5" stroke="white" stroke-width="2"/><circle cx="8" cy="11" r="3" fill="#c6f884"/><circle cx="8" cy="21" r="3" fill="white"/><circle cx="23" cy="21" r="3" fill="#c6f884"/></svg>
+  <b>OpenSpec</b><span class="sub">Pipeline</span>
+  <span id="connection" class="right" role="status">正在连接</span>
+  <button id="notify" type="button">开启桌面通知</button>
+  <button id="refresh" type="button" aria-label="立即刷新" title="立即刷新">↻</button>
+</div></header>
+<main class="wrap">
+  <div class="title"><h1>流水线看板</h1><span id="stamp"></span></div>
+  <section id="stats" aria-label="状态汇总"></section>
+  <p id="warning" role="alert" hidden></p>
+  <section class="layout">
+    <aside><div class="listhead"><h2>工作区</h2><select id="filter" aria-label="筛选状态">
+      <option value="">全部状态</option><option value="running">运行中</option><option value="attention">需处理</option><option value="done">已结束</option>
+    </select></div><nav id="runs" aria-label="选择流水线"></nav></aside>
+    <article id="details"></article>
+  </section>
+  <footer>本机只读 · 每 3 秒刷新 · 仅显示独立 CLI 记录</footer>
+</main>
+</body></html>

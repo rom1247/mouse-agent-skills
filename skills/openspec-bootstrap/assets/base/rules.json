@@ -1,0 +1,82 @@
+{
+  "proposal": [
+    {
+      "key": "启用 subagent 探索",
+      "text": "启用 subagent 探索与本需求相关的代码实现及依赖，并进行代码与数据结构的变更影响分析及复用评估；同会话 ff-plan 或 explore.md 已含充分勘察结论时可直接采用，不强制新开 subagent."
+    },
+    {
+      "key": "如需修改现有文件",
+      "text": "如需修改现有文件、数据库表或对外接口，必须明确列出并说明."
+    }
+  ],
+  "specs": [
+    {
+      "key": "使用 Given/When/Then",
+      "text": "使用 Given/When/Then 格式，关键字保留英文，其余使用{{language}}."
+    },
+    {
+      "key": "必须保证覆盖所有业务场景",
+      "text": "必须保证覆盖所有业务场景及边界场景."
+    }
+  ],
+  "design": [
+    {
+      "key": "分级模板优先",
+      "text": "分级模板优先：design.md 必须按分级模板撰写（位于 openspec/templates/，优先于 CLI 默认骨架），创建前先判级：小 = 单模块、无新外部依赖、无数据模型变化、无安全/性能/迁移复杂度 → design-small.md；中 = 涉及 2~3 模块或含需编码前拍板的方案取舍 → design-medium.md；大 = 跨模块、新外部依赖、数据模型变更、安全/性能/迁移复杂度任一命中 → design-large.md."
+    },
+    {
+      "key": "判级素材",
+      "text": "判级素材：change 目录下 explore.md 存在时必读（探索决策与调研事实），并结合 proposal（若已存在）的 Impact 判定；explore.md 已含判级结论时直接采用该级别，明显失当时才重判并在 design 中说明理由；命中大档判据但影响面小（如仅在单张表或集合上加字段、无数据迁移、无跨层语义联动）时可降档，须在首行判定理由中注明降档依据."
+    },
+    {
+      "key": "design.md 首行必须标注级别",
+      "text": "design.md 首行必须标注级别与判定理由，格式：级别：大（判定理由）."
+    },
+    {
+      "key": "级别为大时",
+      "text": "级别为大时，启用一个 subagent 探索本需求合适的实现位置，评估后填写模板中的实现位置映射表；explore.md 或同会话讨论已含充分实现位置线索时可直接采用，不强制新开 subagent."
+    },
+    {
+      "key": "explore.md 中的拍板结论",
+      "text": "explore.md 中的拍板结论是权威快照：design 生成时直接采用、不得推翻；仅当发现事实性矛盾时暂停向用户确认."
+    },
+    {
+      "key": "按级别发现 explore.md 缺必需原料",
+      "text": "按级别发现 explore.md 缺必需原料（如大档缺实现位置线索或横切关注点事实）时，先定向勘察代码补齐事实再写 design；仍不足则暂停询问用户，不得静默降质."
+    }
+  ],
+  "tasks": [
+    {
+      "key": "Tasks should be small enough",
+      "text": "Tasks should be small enough to complete in one session."
+    },
+    {
+      "key": "严格按照 TDD",
+      "when": {
+        "verify_mode": "tests"
+      },
+      "text": "每个任务都严格按照 TDD 的 红 - 绿 - 重构 的顺序流程规划，一个任务的 '红 - 绿 - 重构'完成后再继续下一个任务；对于特别简单的任务，可以几个简单任务的绿合并成一个，重构也合并成一个."
+    },
+    {
+      "key": "过程不能包含一整个类",
+      "when": {
+        "verify_mode": "tests"
+      },
+      "text": "TDD里的单个'红 - 绿 - 重构'过程不能包含一整个类，要拆分成多个'红 - 绿 - 重构'，每个'红'仅包含一个测试用例；例外情况：这个类特别简单."
+    },
+    {
+      "key": "对应的类/接口",
+      "when": {
+        "verify_mode": "tests"
+      },
+      "text": "TDD 中'红'的部分如果知道对应的类/接口，建议描述中包含."
+    },
+    {
+      "key": "测试用例必须覆盖不同业务场景",
+      "when": {
+        "verify_mode": "tests"
+      },
+      "text": "TDD 中的测试用例必须覆盖不同业务场景以及边界场景，不能遗漏各个spec文档中提及的场景."
+    }
+  ]
+}

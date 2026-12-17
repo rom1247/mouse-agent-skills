@@ -1,0 +1,18 @@
+{
+  "id": "domain-events",
+  "label": "领域事件完整性",
+  "description": "change 新增领域事件时，要求扫描 Service 全部落库写路径确认事件发布。适合用领域事件做后置动作的后端项目。",
+  "context": [
+    {
+      "key": "事件发布完整性：",
+      "when": {
+        "stack": [
+          "java",
+          "generic"
+        ]
+      },
+      "text": "事件发布完整性：change 新增领域事件时，扫描所属 Service 全部落库写路径（含批量变体方法）逐一确认发布，review 同口径复查."
+    }
+  ],
+  "rules": {}
+}

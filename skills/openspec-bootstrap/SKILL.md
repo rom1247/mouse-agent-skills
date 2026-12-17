@@ -1,0 +1,104 @@
+---
+name: openspec-bootstrap
+description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 openspec/config.yaml（分级 design 规则、TDD tasks 规则、编辑预检等），并分发三级 design 模板。新项目从 openspec init 起一次配齐；已有项目按键增量合并，不动项目自己的配置。当用户说「初始化 openspec」「新项目上 openspec」「把这个项目也配上」「配置分级 design」「安装分级模板」「给项目配 spec-driven 工作流」，或要给已有 OpenSpec 的项目启用分级 design 时使用，即使只说「把这个项目也配上」也应触发。
+license: MIT
+compatibility: 需要 OpenSpec CLI（按 2.2.0 验证）和 Node.js 22.20+
+metadata:
+  author: yyl
+  version: "1.0.0"
+---
+
+# OpenSpec Bootstrap
+
+把 OpenSpec 纪律配置装进目标项目。只写三样：`openspec/config.yaml`、`openspec/templates/` 下的三级 design 模板、记录本次选择的 `openspec/bootstrap.json`。
+
+流程只有一份。技术栈的差异都在数据包里（`assets/stacks/`），不用为不同语言改流程；确定性操作交给脚本，agent 只负责判断和沟通。
+
+## 输入
+
+| 参数 | 含义 | 默认 |
+| --- | --- | --- |
+| 目标项目路径 | 可以有多个 | 当前目录 |
+| `--stack <id>` | 技术栈 id | 探测结果，其次上次记录 |
+| `--profile <p>` | `standard` 或 `full` | 新项目 `full`；已有自定义配置的项目 `standard` |
+| `--modules <a,b>` | 选装模块 | 不装 |
+| `--set key=value` | 栈选项，如 `build=gradle` | 探测结果 |
+| `--language <语言>` | 产物语言 | 简体中文 |
+| `--replace` | 已有自定义配置时整体替换 | 关闭 |
+
+把用户的话映射成参数，用户没表达的不替他决定：「全套」是 `full`；「只加分级，别动我的配置」就是默认的增量合并；只有用户提到某个选装模块对应的话题（如领域事件），才加 `--modules`。
+
+## 可用脚本
+
+- **`scripts/bootstrap.mjs`** — 四个子命令 `detect`、`plan`、`apply`、`verify`，结果都是 JSON，`--help` 看用法。零依赖，不提问，`plan` 不写文件。
+
+下文命令里的 `${CLAUDE_SKILL_DIR}` 是本文件所在目录。它没被替换成路径时，换成实际路径。
+
+## 流程
+
+### 1. 探测
+
+```bash
+node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" detect "<目标>"
+```
+
+读 `stack`、`confidence`、`options`、`state`、`availableStacks`。
+
+### 2. 定参数
+
+优先级：用户明说 > 上次记录（`openspec/bootstrap.json`）> 探测 > 默认。
+
+- `confidence` 是 `high`：技术栈直接用，不再问。
+- 探测不到或有歧义：用 AskUserQuestion 让用户在 `availableStacks` 里选。用户指定的技术栈没有栈包时如实说明，按 `generic` 只装基础集；用户说明是界面类项目（网页、小程序、App）时加 `--set verify_mode=walkthrough`，tasks 规则就不按严格 TDD 规划。
+- `unresolved` 非空：问用户这些选项，用 `--set` 传回去。能从仓库看出来的不要问；没问到也不影响写入。
+- 无法和用户确认（子代理、非交互）：停下并说明缺什么，不要猜。
+
+### 3. 出计划
+
+```bash
+node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" plan "<目标>" [参数]
+```
+
+看 `config.mode`、`config.diff`、`config.changes`、`templates`、`warnings`、`init`。
+
+| `config.mode` | 含义 | 动作 |
+| --- | --- | --- |
+| `write` | 项目没有配置，或只是 init 默认配置 | 继续 |
+| `merge` | 已有自定义配置，按键增量合并 | 把 `changes` 里要新增的条目告诉用户，继续 |
+| `replace` | 带了 `--replace` | 先把 `config.diff` 给用户看，确认后才能执行 |
+| `manual` | 脚本看不懂这个布局 | 不执行 `apply`。按 `config.items` 手动合并：已有的同名条目跳过，缺的追加 |
+
+### 4. 初始化（仅当 `init.needed` 为 true）
+
+执行 `init.command`。其中 `--tools` 的取值：用户指定 > 当前 agent（ZCode 用 `zcode`，Claude Code 用 `claude`）> `agents`。PowerShell 里逗号列表要加引号，如 `--tools "claude,zcode"`。
+
+### 5. 执行
+
+用和 `plan` 完全相同的一组参数运行 `apply`。退出码 2 表示没有写入任何文件，回到第 3 步按 `manual` 处理。
+
+### 6. 验证
+
+```bash
+node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名>]
+```
+
+`ok` 为 false 时按 `checks` 修复后重跑。
+
+## 汇报格式
+
+| 项 | 内容 |
+| --- | --- |
+| 技术栈 | id、来源（探测 / 用户指定 / 上次记录）、选项取值 |
+| 配置 | 模式、profile、context 行数、各 artifact 规则条数 |
+| 模板 | 写入 / 跳过 / 因项目改过而保留 |
+| 选装模块 | 已装的；没装但适用的（`hints.availableModules`）列出来供用户选 |
+| 验证 | 通过，或缺什么 |
+| 提醒 | 项目没有 AGENTS.md 时，说明配置里「见 AGENTS.md」的引用悬空；带上 `hints.notes` 里和这个技术栈有关的注意事项 |
+
+多个项目逐个走流程，逐个汇报。
+
+## 边界
+
+- 只写上面三样，不改项目其他文件；不迁移已有的 change 和 specs，不动 `openspec config profile`
+- 技术栈、profile、选装模块、是否覆盖，都由用户或探测决定；`--replace` 必须有用户的明确要求
+- 项目的 AGENTS.md（分层规范、红线）是独立工作，本技能不生成

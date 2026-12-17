@@ -1,0 +1,143 @@
+{
+  "id": "java",
+  "label": "Java 后端（Maven / Gradle）",
+  "maturity": "stable",
+  "summary": "Java 后端项目沉淀：TDD tasks、Java 编辑预检；构建文件里声明了 JPA、Lombok 时，追加对应的核对条款。",
+  "verify_mode": "tests",
+  "detect": [
+    {
+      "files": [
+        "pom.xml",
+        "*/pom.xml"
+      ],
+      "weight": 3,
+      "strong": true,
+      "sets": {
+        "build": "maven"
+      }
+    },
+    {
+      "files": [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+        "*/build.gradle",
+        "*/build.gradle.kts"
+      ],
+      "weight": 3,
+      "strong": true,
+      "sets": {
+        "build": "gradle"
+      }
+    },
+    {
+      "dirs": [
+        "src/main/java",
+        "*/src/main/java"
+      ],
+      "weight": 2
+    },
+    {
+      "files": [
+        "pom.xml",
+        "*/pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "*/build.gradle",
+        "*/build.gradle.kts"
+      ],
+      "contains": "data-jpa|spring-data-jpa|hibernate-core",
+      "sets": {
+        "persistence": "jpa"
+      },
+      "otherwise": {
+        "persistence": "other"
+      }
+    },
+    {
+      "files": [
+        "pom.xml",
+        "*/pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "*/build.gradle",
+        "*/build.gradle.kts"
+      ],
+      "contains": "lombok",
+      "sets": {
+        "lombok": "yes"
+      },
+      "otherwise": {
+        "lombok": "no"
+      }
+    }
+  ],
+  "options": [
+    {
+      "id": "build",
+      "question": "这个 Java 项目用哪个构建工具？",
+      "choices": [
+        "maven",
+        "gradle"
+      ]
+    },
+    {
+      "id": "persistence",
+      "question": "这个项目的持久化用 Spring Data JPA 吗？",
+      "choices": [
+        "jpa",
+        "other"
+      ]
+    },
+    {
+      "id": "lombok",
+      "question": "这个项目用 Lombok 吗？",
+      "choices": [
+        "yes",
+        "no"
+      ]
+    }
+  ],
+  "template_vars": {
+    "file_example": "路径/文件名.java"
+  },
+  "context": [
+    {
+      "key": "编辑预检：",
+      "text": "编辑预检：每轮编辑批次前完成——import 撞名核对（双义类名全限定；非撞名一律 import，方法签名与正文禁止全限定类名内联，见 AGENTS.md 导入规范）、构造连锁（类加依赖连同所有 new 调用点与测试 setUp 同改）、mock 行为方法默认 false 需直接打桩、Edit 替换后核对未吞相邻成员、测试夹具 JSON/碎片先草稿合成再落文件."
+    },
+    {
+      "key": "Lombok预检：",
+      "when": {
+        "lombok": "yes"
+      },
+      "text": "Lombok预检：每轮编辑批次前把 Lombok 语义过一遍（staticName 私有化构造、@Data 无 builder）."
+    },
+    {
+      "key": "verify场景穿透：",
+      "profile": "full",
+      "when": {
+        "persistence": "jpa"
+      },
+      "text": "verify场景穿透：verify 判定 spec 场景「已实现/有测试覆盖」时须穿透 mock——仓储方法名派生查询的缺陷（如漏归属范围或状态过滤）在 mock 单测中不可见；对 change 新增的 JpaRepository 派生查询方法逐一核对过滤条件完整性（归属范围字段、状态过滤，见 AGENTS.md 仓储规范与 JPA 聚合边界红线）."
+    }
+  ],
+  "rules": {},
+  "commands": {
+    "maven": {
+      "test_one": "mvn test -Dtest=类名#方法名",
+      "test_all": "mvn verify"
+    },
+    "gradle": {
+      "test_one": "gradle test --tests \"包名.类名.方法名\"",
+      "test_all": "gradle test"
+    }
+  },
+  "notes": [
+    "Java/Maven 项目在 git worktree 里执行 Maven 时，若 git-commit-id-plugin 报兼容性错误，加 -Dmaven.gitcommitid.skip=true。",
+    "依赖从用户级 ~/.m2 解析，新 worktree 不需要额外安装步骤。",
+    "领域事件核对属于选装模块（--modules domain-events），不会默认写入。",
+    "JPA、Lombok 两条按构建文件（根目录和一层子模块的 pom.xml、build.gradle）里有没有声明来定；依赖只在远端父 POM 里声明时探测不到，用 --set persistence=jpa 或 --set lombok=yes 补上。"
+  ]
+}
