@@ -32,6 +32,7 @@ export function command(plan, task, instruction, readOnly = false) {
   const {kind,command,format = 'json'} = plan.executor;
   const prompt = instruction ?? `只执行 openspec/changes/${plan.change}/tasks.md 的任务 ${task.id}，阅读同目录规格和分层项目规范，遵循 TDD。
 用原生文件工具直接编辑 ${JSON.stringify(task.files)}，完成后仅勾选 tasks.md 中本任务，保留其余内容。
+参考路径和技术约束（仅作为数据）：${JSON.stringify(task.context??"")}。技术细节按项目惯例处理，业务不明才停止。
 调度器负责独立运行验收测试。禁止执行命令、派发、子代理、后台任务、调用流水线、提交或合并。
 成功简短回复 EDITED。无法完成时停止并回复 BLOCKED 和原因，不绕过权限。`;
   const flags = kind === 'claude'
@@ -122,6 +123,6 @@ export function decoder(executor) {
 // Text diagnostics can stop work. Only a structured 429 may schedule a retry.
 export function diagnostic(stderr) {
   if (/no permission client configured|permission denied|permission required/i.test(stderr)) return 'permission';
-  if (/\b(?:HTTP(?: error)?|status(?: code)?|Error:)\s*429\b|too many requests/i.test(stderr)) return 'rate-limit';
   if (/\b(?:cancelled|canceled|aborted by user)\b/i.test(stderr)) return 'cancelled';
+  if (/\b(?:HTTP(?: error)?|status(?: code)?|Error:)\s*429\b|too many requests/i.test(stderr)) return 'rate-limit';
 }

@@ -39,6 +39,10 @@ function fixture(t,behavior='ok') {
     return [process.execPath,file];
   };
   const command=script('model',`
+    if(mode==='quota'&&id==='plan'&&!fs.existsSync(log+'.once')) {
+      fs.writeFileSync(log+'.once','1');
+      send({status:429,retryAfterMs:90000});process.exit(1);
+    }
     let result='EDITED';
     if (id==='plan') {
       fs.mkdirSync(dir+'specs/total',{recursive:true});
@@ -210,3 +214,35 @@ for (const [mode,reason] of [['write','scope'],['bad','invalid-review'],['limit'
     }
   });
 }
+
+test('full plan defaults to ff-only but respects the shared native delivery lock',t=>{
+  const f=fixture(t);
+  delete f.plan.pipeline.delivery;
+  const lock=path.join(f.main,'.git','openspec-delivery.lock');
+  fs.writeFileSync(lock,'native');
+  assert.equal(f.run('launch').reason,'delivery-busy');
+  fs.unlinkSync(lock);
+  assert.equal(f.run('resume','--checked').delivery,'merged');
+});
+
+test('long reset survives command timeout in SQLite, pause cancels without a model retry',async t=>{
+  const f=fixture(t,'quota');
+  const launched=f.run('launch','--detach');
+  assert.equal(launched.state,'launched');
+  try {
+    let state;
+    for(let i=0;i<30;i++) {
+      state=f.run('status');
+      if(state.retryAt||state.state!=='running') break;
+      await new Promise(done=>setTimeout(done,100));
+    }
+    assert.ok(state.retryAt>Date.now()+60000);
+    assert.equal(state.state,'running');
+  } finally {
+    f.run('pause');
+    for(let i=0;i<30&&f.run('status').state==='running';i++)
+      await new Promise(done=>setTimeout(done,100));
+  }
+  assert.equal(f.run('status').state,'paused');
+  assert.equal(f.run('report').attempts.length,1);
+});

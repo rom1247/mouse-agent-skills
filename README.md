@@ -19,7 +19,15 @@
 
 - **拍板是权威快照**。`explore.md` 里的拍板结论，design 不得推翻，被否决的路线不得复活。`openspec-review-artifacts` 按这条对账，`openspec-pipeline` 用它过滤审查误报。
 - **design 分级**。收口时判小 / 中 / 大，design 按级别套 `design-small.md`、`design-medium.md`、`design-large.md`。
-- **自动化不越过人**。`openspec-pipeline` 普通完整流程默认推进至安全合回，业务拍板和 `openspec archive` 留给人。需要时加 `--pause-after-spec`，在规格阶段后停下来等确认。
+- **自动化不越过人**。`openspec-pipeline` 所有完整流程默认在门禁通过时本地安全快进，`--no-merge` 保留成果。业务拍板和当前变更归档留给人，已完成且确有依赖的前置变更按规则处理。需要时加 `--pause-after-spec`，在规格阶段后停下来等确认。
+
+## Pipeline 3.2
+
+默认原生执行。仅在普通会话手动指定 `$openspec-pipeline sample --runner claude`、`--runner zcode` 或 `--runner auto` 才选独立调度。只生成实验计划可附加「仅准备，不启动」。[自动准备计划](skills/openspec-pipeline/references/local-runner.md#手动选择入口)支持单模块 Maven 测试回执。独立 CLI 使用普通额度。
+
+- [自主决策与环境](skills/openspec-pipeline/references/autonomy.md)及[项目索引与测试证据](skills/openspec-pipeline/references/context.md)
+- [普通任务额度恢复及可选 Orca Hook](skills/openspec-pipeline/references/recovery.md)。无可靠唤醒能力时仅保存断点。
+- 闲时记录耗时，不启用窗口预算。原生交付和 CLI 共用仓库交付锁，主目录不干净或无法快进时保留现场，不推送。
 
 ## ZCode 桌面版普通任务和闲时任务
 
@@ -28,9 +36,9 @@
 | 在哪里发起 | 任务指令 | 运行与交付 |
 | --- | --- | --- |
 | 普通对话 | `$openspec-pipeline sample --mode normal` | 原生子智能体，可并行审查。新任务默认安全合回 |
-| 客户端创建闲时任务 | `$openspec-pipeline sample --mode idle` | 前台串行，按批保存进度。双审查后停在报告，保留 worktree |
+| 客户端创建闲时任务 | `$openspec-pipeline sample --mode idle` | 前台串行，按批保存进度。双审查通过后尝试安全合回 |
 | 普通对话查看进度 | `$openspec-pipeline sample --mode normal 只查看进度` | 只读，不触发执行 |
-| 普通对话接手闲时任务 | `$openspec-pipeline sample --mode normal --deliver` | 复核断点和交付条件，符合条件才提交并快进合回。省略 `--deliver` 可续跑但不合回 |
+| 普通对话接手闲时任务 | `$openspec-pipeline sample --mode normal --deliver` | 复核断点和交付条件，符合条件才提交并快进合回。仅显式接手旧保留策略需要 --deliver |
 
 参数是给技能的指令。只有通过 ZCode 的闲时入口提交才能使用闲时队列。保持客户端运行、电脑唤醒，避免同一变更并发执行。超时后新建闲时任务，使用相同项目、变更名和指令。任务会先核查中断的操作和文件变化。闲时不会自动重排，主动追加消息按普通会话计费。详见 [桌面运行与续跑规则](skills/openspec-pipeline/references/zcode-desktop.md) 和 [ZCode 闲时任务](https://zcode.z.ai/cn/docs/idle-time-tasks)。
 
@@ -38,7 +46,7 @@
 
 ## 独立 CLI、主会话进度卡片和看板
 
-[独立调度器](skills/openspec-pipeline/references/local-runner.md) 支持 Claude Code 和 ZCode 普通 CLI。用 Node.js 22.20+ 内置 SQLite 保存断点，无需额外安装数据库。启动后可释放主会话。完整计划从已提交的 `explore.md` 和授权任务表开始，自动建 worktree、补规格、严格校验、对账、逐任务执行和验收、全量回归、双审查、限轮修复与复验，最后出具报告。只有明确配置 `delivery: "ff-only"` 才会尝试提交并快进合回；`review` 保留现场。旧计划没有 `pipeline` 字段，仍只执行逐任务验收。
+[独立调度器](skills/openspec-pipeline/references/local-runner.md) 支持 Claude Code 和 ZCode 普通 CLI。用 Node.js 22.20+ 内置 SQLite 保存断点，无需额外安装数据库。启动后可释放主会话。完整计划从已提交的 `explore.md` 和授权任务表开始，自动建 worktree、补规格、严格校验、对账、逐任务执行和验收、全量回归、双审查、限轮修复与复验，最后出具报告。完整计划默认 `delivery: "ff-only"`，通过仓库交付锁提交并快进合回；`review` 保留现场。旧计划没有 `pipeline` 字段，仍只执行逐任务验收。
 
 在目标仓库主目录执行。先按[完整计划示例和测试回执协议](skills/openspec-pipeline/references/local-runner.md#操作指南)准备项目外的计划文件。保留技能的 `scripts/`、`assets/` 和 `references/` 目录。
 
@@ -86,7 +94,7 @@ change 级（每个需求走一遍）
 
   openspec-ff-plan  = ① + ②，在同一个会话里连着跑
   openspec-pipeline = 完整流程包含 ① 至 ⑤、回归、双审查和报告。
-                      ZCode 桌面从规划开始隔离，闲时保留现场，普通任务可安全合回
+                      ZCode 桌面从规划开始隔离，闲时前台串行，所有完整流程默认安全合回
 ```
 
 | 场景 | 需要同时可见的技能 |

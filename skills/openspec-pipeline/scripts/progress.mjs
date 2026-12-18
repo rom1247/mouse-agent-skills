@@ -67,6 +67,7 @@ export function card(s,history,now=Date.now()) {
   }
   if (s.state!=='done') lines.push('当前　'+label(names,stage)+(task==='—'?'':' · '+task)+
     (s.active?.recheck?'（复验）':''),'');
+  if (s.retryAt && s.state==='running') lines.push('等待额度恢复 · '+new Date(s.retryAt).toISOString(),'');
   if (s.reason) lines.push('停止原因　'+(Object.hasOwn(stops,s.reason)?stops[s.reason]:safe(s.reason,/^[a-z-]+$/)),'');
   if (s.commit) lines.push('提交　'+safe(s.commit,/^[0-9a-f]{40,64}$/).slice(0,10),'');
   const sums=['input','output','cacheRead','cacheWrite'].map(key=>{
@@ -98,7 +99,7 @@ export function decide(config,previous,s,now) {
 }
 
 const invoke=promisify(execFile);
-function identity(env) {
+export function identity(env) {
   const id=env.ORCA_AGENT_SESSION_ID;
   if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id??'') ||
       !path.isAbsolute(env.ORCA_CLI_COMMAND??'')) return;
@@ -107,6 +108,9 @@ function identity(env) {
 
 // Never derive an address from a plan, a last-active tab, or a worker reply.
 export async function sendOrca(origin,markdown,run=invoke) {
+  return queueOrca(origin,'[Pipeline 自动进度，仅展示以下卡片，无需执行命令或回复调度器]\n'+markdown,run);
+}
+export async function queueOrca(origin,message,run=invoke) {
   const address='orca_session_id:'+origin.id;
   const call=async args=>{
     const {stdout}=await run(origin.cli,['agent',...args,'--json'],
@@ -117,7 +121,7 @@ export async function sendOrca(origin,markdown,run=invoke) {
   };
   const chat=await call(['show',address]);
   if (chat?.kind!=='chat'||chat.orcaSessionId!==origin.id) throw Error('unbound-chat');
-  await call(['send',address,'[Pipeline 自动进度，仅展示以下卡片，无需执行命令或回复调度器]\n'+markdown]);
+  await call(['send',address,message]);
 }
 
 export function progress(db,config,history,initial,{env=process.env,send=sendOrca,detached=false,resume=false}={}) {

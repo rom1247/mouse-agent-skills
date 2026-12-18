@@ -84,6 +84,10 @@ node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" verify "<目标>" [--change <�
 
 `ok` 为 false 时按 `checks` 修复后重跑。
 
+## 项目知识索引
+
+在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 3.2 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。
+
 ## 汇报格式
 
 | 项 | 内容 |

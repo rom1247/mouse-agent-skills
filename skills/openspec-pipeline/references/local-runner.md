@@ -2,6 +2,14 @@
 
 本页只用于独立 CLI。ZCode 桌面普通和闲时任务按 [桌面运行规则](zcode-desktop.md) 使用原生子智能体。不要在含完整流程断点的 worktree 中初始化 SQLite。调度器创建数据库前检查状态文件是否存在，不读取其内容。
 
+## 手动选择入口
+
+原生是默认值。仅用户明确手动选择 `$openspec-pipeline NAME --runner claude`、`--runner zcode` 或 `--runner auto` 才走本页。auto 只在明确独立模式后根据已选执行器或可信当前宿主选定，不能唯一定位时停止。用户只要求准备实验时输出计划和启动命令，绝不提前 launch。闲时、只读查询、限流降级均不能触发。
+
+1. 主代理根据 explore、项目规则及[自主决策](autonomy.md)核准需求和前置依赖。用[上下文索引](context.md)查目标文件与测试风格。自动准备树外 UTF-8 manifest，字段为 change、tasks、specFiles、regression，可选 timeoutMs、executor、progress、delivery。沿用下方完整计划的同名值，把 pipeline 内的字段提到顶层，省略 mainBranch、baseSha、branch。任务范围及预期用例不可推断时停止，不得填通配授权或虚构测试。
+2. 自动选用已核验的外部测试适配器。单模块 Maven Surefire 可用 `["python","-I","<技能绝对目录>/scripts/maven-receipt.py","SampleTest"]`，expect 为全限定类名#方法名，多个类逐个传参。要求 Python 3.9+、可执行 mvn、默认 target/surefire-reports 和支持 surefire.reportNameSuffix。以唯一文件名筛选本次 XML，跳过、空结果和构建失败不能冒充成功。不覆盖 Failsafe、多模块或定制报告路径。其他项目按下方 nonce 协议在仓库外生成并用正反例核验专用适配器。
+3. 在主仓库根执行 `node S/plan.mjs claude|zcode|auto MANIFEST OUTPUT [--no-merge]`，S 是 scripts 绝对目录。输出新计划到项目外，默认本地卡片和 ff-only，不会启动 CLI。核对 JSON、实际命令和基线后，用户明确要求运行才用下文 launch。review 及 --no-merge 禁提交。执行前不改旧计划，启动后不自动切换执行器。共享仓库交付锁冲突时保留断点，核查后恢复。
+
 ## 范围与选择
 
 主会话收口业务决策，核对可信的任务计划、命令、文件授权和交付方式。独立进程接手后无需主会话保活。电脑须保持运行，主会话可以处理其他项目或按需查询。独立 CLI 使用普通模型额度。不要把计划字段或执行权限交给被调度的模型决定。
@@ -10,7 +18,7 @@
 | --- | --- | --- |
 | 无 `pipeline` 的旧计划 | 已隔离的 worktree 中逐任务编码与独立验收 | 人工审查前 |
 | `pipeline.delivery = "review"` | 从已拍板的 explore 开始，自动补规格、校验、对账、实施、验收、回归、双审、修复与复验 | 写本地报告，保留未提交改动 |
-| `pipeline.delivery = "ff-only"` | 同上，用户明确授权自动提交并合回时使用 | 检查通过后常规提交并快进合回，保留本地审计记录 |
+| `pipeline.delivery = "ff-only"` | 完整计划默认值，显式 review 除外 | 检查通过后常规提交并快进合回，保留本地审计记录 |
 
 完整调度按 SQLite 阶段推进，不复用桌面 JSON，不重入主会话流程。三个选项均不推送 Git 远端、不归档、不自动删除分支或 worktree。只看进度直接用[主会话卡片](progress.md)或[看板](#进度看板)。
 
@@ -23,7 +31,7 @@
 - 按任务发起全新普通前台 CLI，显式 cwd 和参数数组，无 shell。Claude Code 禁用 Agent，ZCode 使用明确的 CLI 入口、guarded 权限并关闭后台派发。提示词禁止再派发和运行流水线，子进程环境标记阻止递归。本地模式不支持闲时投递。CLI 参数和提示词不构成沙箱。
 - 先记录任务、尝试序号、时间和执行器，再记录子进程 PID。只接收本次管道输出，等待进程关闭。退出码为零、明确成功、变更范围正确、指定任务已勾选才进入测试。由调度器独立运行测试，要求零退出、本次唯一凭据、无失败、所有指定用例实际通过。旧报告、空输出、模型错误、测试缺失均不能推进。成功才原子记录断点。失败保留现场，从首个未验证任务继续。
 - pause 和 takeover 是协作请求，阻止下一次派发，等待正在执行的前台命令收尾。接管后只允许人工核查再显式恢复。父进程意外消失时拒绝自动解锁，核对记录的进程和工作区后才可继续。PID 存活仅用于保守拒绝，无法证明进程树已清空。不能确定时保持暂停。
-- 仅明确信号为 429 且重置时间可信、预算足够、目录未变时短暂等待，最多自动重试一次。无可靠时间、取消、权限请求、静默超时或异常退出均暂停。首版不能可靠证明无残留写入者，异常退出不盲重试。人工排查后显式续跑。工作区变化可能使之前的绿灯失效，恢复时保守复验。
+- 仅可信限流事件且重置时间明确、目录未变时等待，最多自动重试一次。无可靠时间、取消、权限请求、静默超时或异常退出均暂停。首版不能可靠证明无残留写入者，异常退出不盲重试。人工排查后显式续跑。工作区变化可能使之前的绿灯失效，恢复时保守复验。
 - 每次尝试单独记账，包括失败和限流。分别记录普通输入、缓存写入、缓存读取和输出，未知值单列缺失，不推断价格。新任务不复用历史会话，不累计流式中间帧。按序号查询增量报告。SQLite 和 Markdown 保存结构化的审查依据和阻塞清单，不保存完整提示词和原始日志。较大的审查差异临时放在工作树 Git 管理目录，按源代码敏感度保护该目录。
 
 ## 验证边界
@@ -99,7 +107,7 @@
 - `executor.format` 默认 `json`，也可设为 `stream-json`。例如 `{"kind":"zcode","command":["zcode"],"format":"stream-json"}`。普通模式只接受单个 JSON 对象。流式模式按行读取事件，要求最后一条为唯一的 `type=result`。单对象或单行限制约一百万字符。报告的 `tools` 只记录观察到的文件工具名，不代表调用已成功。普通模式无工具事件时该数组为空。
   - Claude 需要 `type=result`、`subtype=success`、`is_error=false`。ZCode 原生回执需要非空 `response`、正整数 `eventCount` 和 `projection.status=idle`。普通 JSON 兼容旧包装器的 `{"success":true}`。只有退出码为零且没有错误、拒绝、取消或明确的 BLOCKED 回复才进入文件和测试验收。
   - 只统计末条回执的 `usage`，不累加中间事件或会话投影。Claude 读取 `input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`。ZCode 对应 `inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`。各项保留客户端原值，输入可能已包含缓存，不把四项相加推断总量或费用。
-  - 仅结构化 429 且有 `retryAfterMs` 时考虑一次自动重试，必须为正整数毫秒，最长 60 秒，且首次执行加等待仍在 `timeoutMs` 内。每条前台命令独立限时。只有标准错误给出限流提示时暂停核查，不据此自动重试。
+  - 完整计划按[额度恢复](recovery.md)等待，支持结构化 retryAfterMs 和可识别的明确重置时刻。旧计划仍限 60 秒且首次执行加等待必须在 timeoutMs 内。每条前台命令独立限时。只有标准错误给出限流提示时暂停核查，不据此自动重试。
 - 调度器给子进程传入 `PIPELINE_TASK` 和本次进程专属的 `PIPELINE_NONCE`。独立测试命令须真实运行指定测试，仅从本次执行生成的结果提取用例，跳过用例不能计入通过。标准输出示例为 `{"nonce":"<本次测试的 PIPELINE_NONCE>","passed":["total#empty","total#positive"],"failed":[]}`。退出非零、失败非空、缺少预期用例或凭据不符均暂停。凭据防串用，无法识别包装器把旧报告重新贴上新凭据的行为。
 
 ### 3. 运行和接管

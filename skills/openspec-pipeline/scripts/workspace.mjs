@@ -43,6 +43,7 @@ export function validate(plan) {
   }
   if (plan.pipeline !== undefined) {
     const p = plan.pipeline;
+    if (p && typeof p === 'object' && !Object.hasOwn(p,'delivery')) p.delivery='ff-only';
     if (!p || typeof p.mainBranch !== 'string' || !p.mainBranch ||
         plan.branch !== 'pipeline/'+plan.change || p.mainBranch === plan.branch ||
         !['review','ff-only'].includes(p.delivery) ||

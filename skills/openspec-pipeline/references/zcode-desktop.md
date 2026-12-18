@@ -1,39 +1,26 @@
-# ZCode 桌面任务
+# 原生执行协议（ZCode、Claude Code 与 Orca）
 
-## 运行通道
+下文 S 代表技能 scripts 的绝对目录，NAME 代表 change。Node.js 22.20+。ZCode 创建闲时任务时写完整指令 `$openspec-pipeline NAME --mode idle`。只有客户端队列选择闲时通道。闲时始终前台串行，包括审查 A、B，不启动外部模型、后台命令或监控。普通默认可并行审查。两者均默认安全合回。权限不足不提权。超时后以相同项目和变更新建任务，主动追加消息可能按普通会话计费。见 [闲时任务](https://zcode.z.ai/cn/docs/idle-time-tasks)。
 
-在客户端的本地项目中执行。参数写在给技能的指令里。选择“闲时任务”并在创建时填入完整指令，普通对话中写 `--mode idle` 只会限制执行方式，不能切换计费通道或创建队列任务。
+## 只读预检
 
-| 场景 | 示例指令 |
-| --- | --- |
-| 普通完整流程 | `$openspec-pipeline sample --mode normal` |
-| 闲时执行或超时后新建闲时任务续跑 | `$openspec-pipeline sample --mode idle` |
-| 普通会话只读检查 | `$openspec-pipeline sample --mode normal 只查看进度` |
-| 普通会话接手闲时成果并授权交付 | `$openspec-pipeline sample --mode normal --deliver` |
+在主目录或目标树执行 `node S/desktop.mjs NAME normal|idle [--no-merge]`。按实际模式二选一。脚本不推断宿主。只查状态不写入、不启动执行。保留策略跨会话有效。旧 requireDelivery=true 或 delivery.authorized=false 视为既有保留要求，仅用户明确要求普通接手交付时传 --deliver 并同步清除旧保留标志。不得自动覆盖明确禁合回的约束。旧 mode=idle 本身不决定新策略。
 
-两种方式均使用当前 ZCode Agent，禁止启动 runner、外部模型 CLI 或 Orca 接力。普通任务可并行审查，不支持并行时改为前台串行。闲时每次只派一个前台子智能体并等它返回，包括对账、编码、修复和独立审查 A、B。关闭后台派发，不使用动态工作流或后台命令。给子代理传绝对 worktree 路径、任务范围、规则和所需技能路径，要求先核实工作目录，不递归派发、不写流水线状态。无法保证前台执行或读写权限不足时，保留断点并报告，禁止切换执行器或提权。
+- 只允许单一写入者。检查上次主代理、子代理、构建进程和对应 worktree 已停止。预检不持有执行锁。SQLite、路径异常、未知 HEAD、损坏状态、两份未归属修改时停止核查。
+- prepare-worktree 按主文 2.0 仅建一次，分支 pipeline/NAME，先同步并校验未提交产物。主目录存在历史断点时保留原阶段和轮次。不要复制凭据。主工作区中的未提交文件不能擅自删除或覆盖。
+- reconcile 核实 inFlight、diff、勾选和真实测试，优先补未验项。revalidate 对比摘要，按影响回退至规格对账或受影响批次并复验。不能直接更新指纹放行。旧格式没有批次映射时先核清再迁移。
+- await-confirmation 等待用户已指定的规格卡点放行。resolve-blocker 仅在阻塞已解决且轮数允许时恢复。done 只报告，核对历史提交。检测到提交通知或 deliveryCheckpoint 时先核验实际提交树、父提交、主分支和工作区，已合回只补记结果，提交未合回保留提交并报告，不重复提交。
 
-## 只读预检与恢复
+## 原子检查点与卡片
 
-在主项目或目标 worktree 执行 `node "<本技能目录>/scripts/desktop.mjs" <name> <mode>`，将 `<mode>` 替换为 `normal` 或 `idle`。仅在用户本次明确授权普通任务接手交付时追加 `--deliver`。脚本只检查本机 Git 和 JSON，输出建议动作，不启动模型、不写文件、不判断实际宿主。只读查询结合状态文件返回阶段、已验批次、待核查项、阻塞和路径，禁止创建 worktree 或推进。
+- 仅主代理在目标树写 workflow-state.json，同目录临时文件原子替换，保留未知字段。维护 mode、modeSource、requireDelivery（预检返回）、deliveryPolicy（review 或 ff-only）、startedAt/updatedAt（毫秒）、executionStatus（PREPARING、RUNNING、PAUSED、BLOCKED、INTERRUPTED、FINISHED）、stopReason 和业务 phase。不要仅凭 APPLYING 宣称仍在运行。
+- batches 为稳定批号到任务 ID 数组。每次派发和测试前保存 inFlight（阶段、操作、批号、任务、轮次），保留上次验证的 digest，修复前先计次。返回后检查范围、实际测试和报告。再预检取得新 digest，核实变化属于本次动作，原子写阶段、批次、轮次、摘要并清空 inFlight。每批和每位审查员结束即保存。异常退出可靠下一轮 reconcile。
+- 事件点执行 `node S/native.mjs event NAME start|resume|batch|stage|decision|test|pause|finish`（每次一个事件）。metrics 填本事件可核实的 elapsedMs、passed、failed、baseline、mavenMs、mavenRuns、inputTokens、outputTokens，不明则省略，勿重复累加。按返回 log 路径汇总报告。决策证据另存本地报告。
+- 用 `node S/native.mjs card NAME brief|standard|detail` 渲染，直接展示返回的 markdown。启动与阶段切换 standard，每批完成 brief，暂停/交付 detail。说明任务勾选和已验收的区别。显示实际恢复安排、待办和报告链接。避免重复工具日志。CLI 使用 progress.mjs，Web 看板仍只读 SQLite。
 
-1. 先确认之前的会话、子代理和测试均已结束，同一 change 只允许一个写入者。预检无进程锁。检查同名变更的主目录与目标 worktree，无意外差异再推进。若已有 SQLite 调度、路径不符、HEAD 变化、状态损坏或任何预检错误，停止核查，不覆写、重建或自动清理。仅查状态时无需等待写入者退出。
-2. `prepare-worktree`：在主项目记录主分支和 baseSha，提前执行 Stage 2.0 的原生 Git 创建与同步，分支固定为 `pipeline/<name>`。已有主目录旧断点先核实分支与基线，迁入时保留原阶段和计数。仅初建时同步，排除旧报告，禁止覆盖已存在的工作内容。写入真实绝对路径和分支后重新预检。在 worktree 内执行 Stage 1，Stage 2 直接复用。已在其他 worktree 留有同名旧断点时先核实归属，禁止重复建树。
-3. 对照返回的 `root` 读取 `openspec/changes/<name>/workflow-state.json`。按主文阶段表执行。`await-confirmation` 须有用户明确确认规格才能置 REVIEW_PASSED。`resolve-blocker` 先解决记录的阻塞，不能因重新投递而跳过人工决策或重置修复次数。`done` 只汇报。
-4. `reconcile`：上次操作未收口。核对 `inFlight`、diff、任务勾选和实际测试。只补未完成项，重跑受影响测试，通过后才承认批次。缺少完整审查证据时重做缺失审查。核对已发生的修复次数，禁止盲重试。
-5. `revalidate`：工作区变化或旧断点缺少指纹。查清改动归属；规格变化回 Stage 1，代码或测试变化从受影响批次开始复验，再跑回归和双审查。保留未受影响的已验批次。无法确定影响时停止核查。`reconcile` 如发现批次外改动也执行本条。不得直接用新指纹覆盖旧证据。
+## 交付协议
 
-## 断点写入
-
-只在目标 worktree 更新主文的 JSON。用同目录临时文件写完再原子替换。主代理保留未知字段，并维护以下增量字段。
-
-- `mode` 记录最近执行模式。每次执行先将预检返回的布尔值 `requireDelivery` 与模式一起写入。首次闲时执行即为 true，跨会话保留，普通续跑也不清除。只读查询不改变模式。
-- 首批前记录 `batches`（稳定批号到任务 ID 列表），闲时每批一个任务组，恢复沿用原划分。已验批次跳过，不能只凭勾选判绿。
-- 每次派发或测试前写 `inFlight`（阶段、操作、批号或审查员、任务 ID、轮次），同时保留最后一次验证的 `digest`。每轮修复在派发前记次。子代理结束后检查范围、测试结果和证据，记录在报告里。用相同预检命令取得当前 `digest`，核实变化均属本次操作后，将新阶段、批次、轮次、指纹和 `inFlight: null` 一次写回。此时预检返回 reconcile 属预期。每批及每个审查员完成即保存，不等整轮结束。
-- 时间不足时在当前安全边界写报告和下一步，保留阶段。硬超时可能来不及写报告，下次从最后保存的 JSON 核查。闲时缺少已确认的探索结论、遇业务歧义或需要权限时禁止猜测，记录具体阻塞，能写则落盘，否则在会话中汇报。需要 `--pause-after-spec` 时仍按 SPEC_PAUSED 停下。
-
-## 交付
-
-Stage 5.2 前重跑预检。`handoff` 只写报告和普通接手指令，保留 CODE_REVIEW_PASSED，不提交、合并、清理或归档。仅 `delivery-checks` 可继续核对主文交付条件。核对当前主分支名、测试与两份审查证据、暂存范围和主工作区脏文件。只提交授权路径，排除状态和本地配置。若提交后中断，先人工核查提交及合并状态，不重复提交。合回后在删除 worktree 前，将 COMPLETED 终态保存至主项目对应的本地状态文件，勿覆盖不相关内容。仅清理本次生成的临时文件，工作区不干净时保留并说明。
-
-平台限制见 [闲时任务](https://zcode.z.ai/cn/docs/idle-time-tasks)、[子智能体](https://zcode.z.ai/cn/docs/subagents) 和 [动态工作流](https://zcode.z.ai/cn/docs/workflow)。闲时超时不会自动重新排队，需新建闲时任务。保持设备在线且客户端运行。执行期间主动追加消息按普通会话计费。
+1. 预检 handoff 或 --no-merge 只留报告、树和 CODE_REVIEW_PASSED，记录 review 策略。delivery-checks 才可继续。核对用户范围、测试、审查、修复、挂起、当前文件及已确认豁免。未完成任务回实施阶段。
+2. 在最终内容上分别记录 gates.strict、gates.regression、gates.reviewA、gates.reviewB，值为各项通过时的 desktop digest，严禁填入未验证的新摘要。指纹变化须复验或按验证规则证明同等覆盖，记录依据。报告不参与摘要。以 deliveryFiles 精确列出本次全部待交付文件含报告，禁止状态、本地配置及无关修改。
+3. 从目标树根执行 `node S/native.mjs deliver NAME`。共享仓库锁、主分支及基线、干净主目录、范围、检查点、正常提交钩子、提交树和 ff-only 均通过后才报告成功。不自动 push、rebase、强制解锁或绕过脚本。delivery-busy 时等待现有交付结束后重新核查，遗留锁须先核实所有者。其他错误保留现场和明确原因。
+4. 返回 merged 后记录 finish 事件和终卡。先保存本地终态与运行记录，确认无遗留用户文件。仅对本次创建的原生临时树清理自身状态、临时配置，再用 git worktree remove 和 git branch -d。不得强删。不能确保安全就保留。SQLite 树保留审计记录。

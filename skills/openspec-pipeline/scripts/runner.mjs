@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { command, decoder, diagnostic, fields, resolveEntry, usage, successful } from './executor.mjs';
 import { prepare, checkPaths, saveReport, reportPath } from './delivery.mjs';
 import { initialize, step } from './pipeline.mjs';
+import { resetAt } from './quota.mjs';
 import { progress, settings } from './progress.mjs';
 
 async function execute([file,...args], id, nonce, launch, timeoutMs, executor) {
@@ -120,12 +121,12 @@ async function workTask(plan, task, track, attempt, prompt, readOnly, receive) {
   if (typeof model==='string' && /^[\w./:-]{1,100}$/.test(model)) attempt.model=model;
   track.record(attempt);
   if (work.reason || work.failure) return work.reason || work.failure;
+  if (['permission','cancelled'].includes(work.diagnostic)) return work.diagnostic;
   if (work.result?.cancelled) return 'cancelled';
   if (work.result?.permission_denials?.length || work.result?.permission_required) return 'permission';
-  if (work.result?.status === 429 && !work.signal) {
-    const wait = work.result.retryAfterMs;
-    if (Number.isSafeInteger(wait) && wait > 0 && wait <= 60000)
-      attempt.retryAt = Date.now()+wait;
+  const reset=!work.signal && resetAt(work.result);
+  if (work.result?.status === 429 || reset || work.result?.error==='rate_limit') {
+    if(reset && (plan.pipeline || reset-Date.now()<=60000)) attempt.retryAt=reset;
     return 'rate-limit';
   }
   if (work.code !== 0) return work.diagnostic ?? 'abnormal-exit';
@@ -331,7 +332,7 @@ async function main(verb, file, flag, ...extra) {
     }
     const unchanged = after?.digest === before.digest;
     const canRetry = reason === 'rate-limit' && unchanged && !retry &&
-      attempt.retryAt < started + plan.timeoutMs;
+      Number.isSafeInteger(attempt.retryAt) && (plan.pipeline || attempt.retryAt < started + plan.timeoutMs);
     state = owned(current => {
       current.workspace = current.prepared?.digest ?? (plan.pipeline && reason ? before.digest : after?.digest);
       if (plan.pipeline) current.attempted=reason && !phase ? task.id : undefined;
@@ -360,11 +361,11 @@ async function main(verb, file, flag, ...extra) {
     retry = Boolean(state.retryAt);
     if (retry) {
       while (!requested() && Date.now() < state.retryAt)
-        await delay(Math.min(100,state.retryAt-Date.now()));
+        await delay(Math.min(2000,state.retryAt-Date.now()));
       let stable = false;
       try { stable = snapshot(plan).digest === before.digest; }
       catch { /* A missing or changed worktree requires inspection. */ }
-      if (requested() || !stable || Date.now() >= started+plan.timeoutMs) {
+      if (requested() || !stable || (!plan.pipeline && Date.now() >= started+plan.timeoutMs)) {
         state = owned(current => {
           current.state = current.request === 'takeover' ? 'takeover' : 'paused';
           current.reason = current.request || (stable ? 'rate-limit' : 'workspace-changed');

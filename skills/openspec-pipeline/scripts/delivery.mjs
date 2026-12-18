@@ -80,7 +80,19 @@ function safeMain(root, plan) {
 }
 
 // No reset, force, checkout, push, archive or cleanup. Preserve the SQLite audit trail.
-export function deliver(plan, state, before, history, checkpoint) {
+export function withDeliveryLock(fn) {
+  const lock=path.join(git('rev-parse','--path-format=absolute','--git-common-dir').trim(),'openspec-delivery.lock');
+  const owner=JSON.stringify({pid:process.pid,root:process.cwd(),at:Date.now()});
+  try { fs.writeFileSync(lock,owner,{flag:'wx'}); }
+  catch(e) { if(e.code==='EEXIST') refuse('delivery-busy'); throw e; }
+  try { return fn(); }
+  finally { if(fs.readFileSync(lock,'utf8')===owner) fs.unlinkSync(lock); }
+}
+
+export function deliver(...args) {
+  return withDeliveryLock(()=>deliverLocked(...args));
+}
+function deliverLocked(plan, state, before, history, checkpoint) {
   const {report,code} = locations(plan);
   const root = primary();
   if (!state.prepared) checkPaths(plan,before);

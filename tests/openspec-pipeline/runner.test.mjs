@@ -405,3 +405,13 @@ test('ZCode JSON never accepts an error event with an idle projection',t=>{
   assert.equal(f.run('start').reason,'worker-failed');
   assert.deepEqual(f.calls(),['work 1.1']);
 });
+
+test('quota reset is independent of one process timeout and excludes user text',async()=>{
+  const {resetAt}=await import('../../skills/openspec-pipeline/scripts/quota.mjs');
+  const now=new Date(2026,11,17,23,51,18).getTime();
+  const msg='API Error: Request rejected (429) · [1308][已达到 5 小时的使用上限。您的限额将在 2026-12-18 00:08:54 重置。]';
+  assert.equal(resetAt({status:429,retryAfterMs:1060000},now),now+1060000);
+  assert.equal(resetAt({error:'rate_limit',last_assistant_message:msg},now),new Date(2026,11,18,0,9,24).getTime());
+  assert.equal(resetAt({result:msg},now),undefined);
+  assert.equal(resetAt({status:429,cancelled:true,retryAfterMs:1},now),undefined);
+});

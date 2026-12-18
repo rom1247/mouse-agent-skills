@@ -17,6 +17,8 @@ function readState(root, file, change) {
   const state = JSON.parse(fs.readFileSync(full,'utf8').replace(/^\uFEFF/, ''));
   if (state?.changeName !== change || typeof state.phase !== 'string' || !Object.hasOwn(actions,state.phase) ||
       (state.mode !== undefined && !['normal','idle'].includes(state.mode)) ||
+      (state.deliveryPolicy !== undefined && !['review','ff-only'].includes(state.deliveryPolicy)) ||
+      (state.delivery?.authorized !== undefined && typeof state.delivery.authorized !== 'boolean') ||
       (state.requireDelivery !== undefined && typeof state.requireDelivery !== 'boolean') ||
       (state.inFlight != null && (typeof state.inFlight !== 'object' || Array.isArray(state.inFlight))) ||
       !Array.isArray(state.completedBatches)) refuse('invalid-state');
@@ -25,7 +27,7 @@ function readState(root, file, change) {
 
 // Index changes, tracked edits and new files all invalidate earlier evidence.
 // State and reports are written after each checkpoint, so exclude those two paths.
-function fingerprint(root, dir) {
+export function fingerprint(root, dir) {
   const exclude = [dir+'workflow-state.json',dir+'pipeline-report.md'];
   const changes = git(root,'status','--porcelain=v2','--no-renames','--untracked-files=all','-z',
     '--','.',...exclude.map(f=>':(exclude)'+f));
@@ -40,9 +42,9 @@ const actions = {
   ABORTED:'resolve-blocker', COMPLETED:'done'
 };
 
-function inspect(change, mode, flag, ...extra) {
+export function inspect(change, mode, flag, ...extra) {
   if (!/^[a-zA-Z0-9][\w-]*$/.test(change ?? '') || !['normal','idle'].includes(mode) ||
-      (flag !== undefined && (flag !== '--deliver' || mode !== 'normal')) || extra.length)
+      (flag !== undefined && flag !== '--no-merge' && (flag !== '--deliver' || mode !== 'normal')) || extra.length)
     refuse('usage');
   if (process.env.PIPELINE_RUNNING) refuse('nested');
   const dir = 'openspec/changes/'+change+'/';
@@ -64,7 +66,8 @@ function inspect(change, mode, flag, ...extra) {
   const gitDir = git(root,'rev-parse','--absolute-git-dir');
   if (fs.existsSync(path.join(gitDir,'pipeline.sqlite'))) refuse('local-runner-worktree');
   const state = readState(root,file,change);
-  const handoff = mode === 'idle' || state?.requireDelivery === true || state?.mode === 'idle';
+  const handoff = flag === '--no-merge' || (flag !== '--deliver' &&
+    (state?.requireDelivery === true || state?.delivery?.authorized === false || state?.deliveryPolicy === 'review'));
   const result = {mode,root,branch,review:mode === 'idle' ? 'serial-foreground' : 'parallel-if-available',
     phase:state?.phase ?? null,requireDelivery:handoff,completedBatches:state?.completedBatches ?? [],
     inFlight:state?.inFlight ?? null};
@@ -83,7 +86,7 @@ function inspect(change, mode, flag, ...extra) {
   if (git(root,'rev-parse','HEAD') !== state.baseSha) refuse('head-changed');
   const digest = fingerprint(root,dir);
   let action = actions[state.phase];
-  if (handoff && !flag && action === 'delivery-checks') action = 'handoff';
+  if (handoff && action === 'delivery-checks') action = 'handoff';
   if (!['await-confirmation','resolve-blocker'].includes(action)) {
     if (state.inFlight) action = 'reconcile';
     else if (state.digest !== digest && (state.phase !== 'INIT' || state.digest != null))
@@ -92,7 +95,7 @@ function inspect(change, mode, flag, ...extra) {
   return {...result,action,digest};
 }
 
-try {
+if (import.meta.main) try {
   console.log(JSON.stringify(inspect(...process.argv.slice(2))));
 } catch (err) {
   console.log(JSON.stringify({error:err instanceof Refusal ? err.message : 'inspect-failed'}));
