@@ -1,5 +1,7 @@
 # OpenSpec 本地串行调度器
 
+单模块 Maven 适配器强制离线。准备计划时在受信隔离副本以相同工具链运行 `python -I <maven-mirror-switch目录>/scripts/maven.py auto`，确认依赖已就绪。任务包约定 mvn -o。保持独立调度器的超时、SQLite 与 nonce，禁止写原生断点。
+
 本页只用于独立 CLI。ZCode 桌面普通和闲时任务按 [桌面运行规则](zcode-desktop.md) 使用原生子智能体。不要在含完整流程断点的 worktree 中初始化 SQLite。调度器创建数据库前检查状态文件是否存在，不读取其内容。
 
 ## 手动选择入口

@@ -11,16 +11,29 @@
 - reconcile 核实 inFlight、diff、勾选和真实测试，优先补未验项。revalidate 对比摘要，按影响回退至规格对账或受影响批次并复验。不能直接更新指纹放行。旧格式没有批次映射时先核清再迁移。
 - await-confirmation 等待用户已指定的规格卡点放行。resolve-blocker 仅在阻塞已解决且轮数允许时恢复。done 只报告，核对历史提交。检测到提交通知或 deliveryCheckpoint 时先核验实际提交树、父提交、主分支和工作区，已合回只补记结果，提交未合回保留提交并报告，不重复提交。
 
+## 文档断点交接
+
+仅当 desktop 返回 preApply=true 时使用。主目录的 REVIEW_PASSED 是待核验凭据，不能直接编码。
+
+1. prepare-worktree 时按主文 2.0 在当前主分支 HEAD 建树一次。bind-pre-apply 表示树已存在，直接复用。只同步目标文档、变更元数据及允许的本地配置，保留原件，**不复制 workflow-state.json**，不覆盖两边独立的修改。先绑定再接力。
+2. 在目标树根运行 `node S/pre-apply.mjs bind NAME normal|idle [--no-merge] [--pause-after-spec]`，按实际模式与用户选项传参。脚本核对两边的变更文件、项目配置、分支、Git 基线和审查前的 SHA-256，完整时重跑严格校验。成功后断点转入树内，保留已用轮数并建立工作区 digest。sync-required 时先查明差异，不能拿不完整副本回退或放行。其他失败保留现场，禁止用 INIT 覆盖。
+3. 再跑 desktop，按实际 action 恢复。apply 跳过收口、生成和对账，await-confirmation 保留确认点。review-spec 按 preApplyReceipt.changed 定位受影响的传递链，探索、项目规则或代码基线变化时完整对账。plan 先补缺再严格校验和对账。完成主文 Stage 0 的环境准备与索引，不跳过实施和交付门禁。
+4. 主目录未提交的原件会阻止安全合回。不要自动清理、暂存或提交它们。希望自动交付时，可由用户在启动前单独提交已审文档，排除 workflow-state.json。只提交内容不变的本次文档可以复用对账。
+
 ## 原子检查点与卡片
 
 - 仅主代理在目标树写 workflow-state.json，同目录临时文件原子替换，保留未知字段。维护 mode、modeSource、requireDelivery（预检返回）、deliveryPolicy（review 或 ff-only）、startedAt/updatedAt（毫秒）、executionStatus（PREPARING、RUNNING、PAUSED、BLOCKED、INTERRUPTED、FINISHED）、stopReason 和业务 phase。不要仅凭 APPLYING 宣称仍在运行。
-- batches 为稳定批号到任务 ID 数组。每次派发和测试前保存 inFlight（阶段、操作、批号、任务、轮次），保留上次验证的 digest，修复前先计次。返回后检查范围、实际测试和报告。再预检取得新 digest，核实变化属于本次动作，原子写阶段、批次、轮次、摘要并清空 inFlight。每批和每位审查员结束即保存。异常退出可靠下一轮 reconcile。
+- 编码用 [原生检查点](context.md#原生检查点)。仅主代理写 workflow-state.json，子代理 note 仅记录线索。其余阶段派发或独立测试前保存 inFlight，保留上次验证的 digest，修复前先计次。返回后检查范围和真实报告，核实摘要变化仅属于本次动作，原子写阶段、摘要、轮次并清空 inFlight。每位审查员结束即保存。异常退出按 reconcile 恢复。
 - 事件点执行 `node S/native.mjs event NAME start|resume|batch|stage|decision|test|pause|finish`（每次一个事件）。metrics 填本事件可核实的 elapsedMs、passed、failed、baseline、mavenMs、mavenRuns、inputTokens、outputTokens，不明则省略，勿重复累加。按返回 log 路径汇总报告。决策证据另存本地报告。
-- 用 `node S/native.mjs card NAME brief|standard|detail` 渲染，直接展示返回的 markdown。启动与阶段切换 standard，每批完成 brief，暂停/交付 detail。说明任务勾选和已验收的区别。显示实际恢复安排、待办和报告链接。避免重复工具日志。CLI 使用 progress.mjs，Web 看板仍只读 SQLite。
+- 用 `node S/native.mjs card NAME brief|standard|detail` 渲染，直接展示返回的 markdown。启动与阶段切换 standard，每次派发验收后 brief，暂停/交付 detail。说明任务勾选和已验收的区别。显示实际恢复安排、待办和报告链接。避免重复工具日志。CLI 使用 progress.mjs，Web 看板仍只读 SQLite。
+
+## 只读事实
+
+`node S/native.mjs facts NAME` 在目标树读取主分支、基线差异、脏文件数、重叠、未列和多列文件、实际暂存数、记录的交付步骤、最近验收摘要和待核实记录。未填 deliveryFiles 时 unlisted 是候选，逐一核实范围。builds 汇总本树有效回执数、累计毫秒、失败次数和相同源码/命令/工具链的再次执行次数（含必要复验）。不含无回执命令，不能据此推断浪费。closedDispatches 统计新版收口次数（含部分挂起），lastDispatch 区分已验与挂起，deferredGroups 列未验组。报告标明统计范围，活动时长使用宿主会话起止区间并集，不把跨票据等待或嵌套子代理重复累加。
 
 ## 交付协议
 
 1. 预检 handoff 或 --no-merge 只留报告、树和 CODE_REVIEW_PASSED，记录 review 策略。delivery-checks 才可继续。核对用户范围、测试、审查、修复、挂起、当前文件及已确认豁免。未完成任务回实施阶段。
-2. 在最终内容上分别记录 gates.strict、gates.regression、gates.reviewA、gates.reviewB，值为各项通过时的 desktop digest，严禁填入未验证的新摘要。指纹变化须复验或按验证规则证明同等覆盖，记录依据。报告不参与摘要。以 deliveryFiles 精确列出本次全部待交付文件含报告，禁止状态、本地配置及无关修改。
-3. 从目标树根执行 `node S/native.mjs deliver NAME`。共享仓库锁、主分支及基线、干净主目录、范围、检查点、正常提交钩子、提交树和 ff-only 均通过后才报告成功。不自动 push、rebase、强制解锁或绕过脚本。delivery-busy 时等待现有交付结束后重新核查，遗留锁须先核实所有者。其他错误保留现场和明确原因。
-4. 返回 merged 后记录 finish 事件和终卡。先保存本地终态与运行记录，确认无遗留用户文件。仅对本次创建的原生临时树清理自身状态、临时配置，再用 git worktree remove 和 git branch -d。不得强删。不能确保安全就保留。SQLite 树保留审计记录。
+2. 在最终内容上分别记录 gates.strict、gates.regression、gates.reviewA、gates.reviewB，值为各项通过时的 desktop digest，严禁填入未验证的新摘要。指纹变化须复验或按验证规则证明同等覆盖，记录依据。报告不参与摘要。逐门记录证据来源（命令和回执或审查结论、范围、时刻）与核验时摘要，切勿用当前 digest 批量补齐。regression 引用最后一次有效回执，报告和状态共用该来源。以 deliveryFiles 精确列出本次全部待交付文件含报告，禁止状态、本地配置及无关修改。
+3. 再取 facts，同时报告所有已发现阻塞。主区未提交与基线移动分开处理，禁止承诺清理或提交后一定能直接合回。核实解除后再清对应 blocker。只有 recordedStep 真实存在且 Git 现场吻合才写 prepared 或 committed。未列文件逐一核实，禁止直接把 unlisted 当白名单。无阻塞时从目标树根执行 `node S/native.mjs deliver NAME`。共享仓库锁、主分支及基线、干净主目录、范围、检查点、正常提交钩子、提交树和 ff-only 均通过后才报告成功。不自动 push、rebase、强制解锁或绕过脚本。delivery-busy 时等待现有交付结束后重新核查，遗留锁须先核实所有者。其他错误保留现场和明确原因。
+4. 返回 merged 后记录 finish 事件和终卡。先保存本地终态与运行记录，确认无遗留用户文件和容器挂载引用。仅对本次创建的原生临时树清理自身状态、临时配置，再用 git worktree remove 和 git branch -d。不得强删。不能确保安全就保留。SQLite 树保留审计记录。

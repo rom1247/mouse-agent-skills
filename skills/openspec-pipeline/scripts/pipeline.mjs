@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { git, refuse, snapshot, validateChecklist, databasePath } from './workspace.mjs';
 import { locations, checkPaths, deliver } from './delivery.mjs';
 
-function validator(change) {
+export function validator(change) {
   const args=['validate',change,'--type','change','--strict','--json','--no-interactive'];
   if (process.platform !== 'win32') return ['openspec',...args];
   for (const dir of (process.env.PATH ?? '').split(path.delimiter)) {

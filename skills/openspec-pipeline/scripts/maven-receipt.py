@@ -16,7 +16,9 @@ def run(classes):
         raise ValueError("Use exact Java class names")
     suffix = uuid4().hex
     output = Path("target/surefire-reports")
-    proc = subprocess.run([shutil.which("mvn",path=os.environ["PATH"]), "-B", "test", "-Dtest=" + ",".join(classes),
+    if os.environ.get("MAVEN_ARGS"):
+        raise ValueError("Check custom MAVEN_ARGS before using the offline adapter")
+    proc = subprocess.run([shutil.which("mvn",path=os.environ["PATH"]), "-o", "-B", "test", "-Dtest=" + ",".join(classes),
                            "-Dsurefire.reportNameSuffix=" + suffix],
                           stdout=sys.stderr, check=False)
     passed, failed = set(), set()

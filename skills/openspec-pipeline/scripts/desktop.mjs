@@ -66,8 +66,24 @@ export function inspect(change, mode, flag, ...extra) {
   const gitDir = git(root,'rev-parse','--absolute-git-dir');
   if (fs.existsSync(path.join(gitDir,'pipeline.sqlite'))) refuse('local-runner-worktree');
   const state = readState(root,file,change);
+  // The document checkpoint belongs to the primary tree until bind verifies both copies.
+  const pending = root === primary ? state : !state && readState(primary,file,change);
+  const policy = state || pending;
   const handoff = flag === '--no-merge' || (flag !== '--deliver' &&
-    (state?.requireDelivery === true || state?.delivery?.authorized === false || state?.deliveryPolicy === 'review'));
+    (policy?.requireDelivery === true || policy?.delivery?.authorized === false || policy?.deliveryPolicy === 'review'));
+  if (pending && Object.hasOwn(pending,'preApply')) {
+    if (pending.preApply?.version !== 1 || pending.phase !== 'REVIEW_PASSED' ||
+        pending.completedBatches.length || pending.inFlight || pending.worktreePath ||
+        !/^[a-f0-9]{64}$/.test(pending.preApply.digest) || !pending.preApply.files ||
+        typeof pending.preApply.files!=='object' || Array.isArray(pending.preApply.files) ||
+        ![0,1,2].includes(pending.reviewRounds?.artifacts)) refuse('invalid-pre-apply');
+    if (root === primary && git(root,'branch','--list',branch)) refuse('missing-worktree');
+    return {mode,root,primary,branch,phase:pending.phase,preApply:true,
+      action:root === primary ? 'prepare-worktree' : 'bind-pre-apply',
+      requireDelivery:handoff,
+      completedBatches:[],inFlight:null};
+  }
+  if (state && Object.hasOwn(state,'preApply')) refuse('unbound-pre-apply');
   const result = {mode,root,branch,review:mode === 'idle' ? 'serial-foreground' : 'parallel-if-available',
     phase:state?.phase ?? null,requireDelivery:handoff,completedBatches:state?.completedBatches ?? [],
     inFlight:state?.inFlight ?? null};

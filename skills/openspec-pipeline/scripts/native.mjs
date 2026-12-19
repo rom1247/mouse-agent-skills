@@ -5,6 +5,8 @@ import {card} from './progress.mjs';
 import {inspect,fingerprint} from './desktop.mjs';
 import {git,refuse,Refusal,databasePath,hash} from './workspace.mjs';
 import {withDeliveryLock} from './delivery.mjs';
+import {work,checklist,scope,facts} from './work.mjs';
+import {maven} from './maven.mjs';
 
 function save(file,value) {
   const tmp=file+'.'+randomUUID();
@@ -15,14 +17,13 @@ const lines=str=>str.split('\0').filter(Boolean);
 function deliver(s,dir,file) {
   const check=inspect(s.changeName,s.mode??'normal');
   const files=s.deliveryFiles;
-  const tasks=fs.readFileSync(dir+'tasks.md','utf8');
-  const ids=[...tasks.matchAll(/^\s*[-*]\s+\[[xX]\]\s+([0-9.]+)/gm)].map(m=>m[1]);
+  const tasks=checklist(dir);
   const accepted=new Set(s.completedBatches.flatMap(id=>s.batches?.[id]??[]));
-  if(!ids.length||ids.length!==new Set(ids).size||ids.some(id=>!accepted.has(id))) refuse('unverified');
+  if([...tasks].some(([id,checked])=>!checked||!accepted.has(id))) refuse('unverified');
   if(check.action!=='delivery-checks'||check.root!==fs.realpathSync('.')||
      !s.digest||s.digest!==check.digest||s.envBlockedTasks?.length!==0||s.blocker||
-     !['strict','regression','reviewA','reviewB'].every(k=>s.gates?.[k]===s.digest)||
-     !/^\s*[-*]\s+\[[xX]\]/m.test(tasks)||/^\s*[-*]\s+\[ \]/m.test(tasks)) refuse('unverified');
+     Object.keys(s.deferredGroups??{}).length||
+     !['strict','regression','reviewA','reviewB'].every(k=>s.gates?.[k]===s.digest)) refuse('unverified');
   if(!Array.isArray(files)||!files.length||!files.includes(dir+'pipeline-report.md')||
      files.some(f=>typeof f!=='string'||!f||/[:\\\0\r\n]/.test(f)||f.startsWith('/')||
        f.split('/').some(p=>!p||/^(\.{1,2}|\.git|workflow-state\.json|\.env.*|settings\.xml|maven\.config)$/i.test(p))||
@@ -39,10 +40,8 @@ function deliver(s,dir,file) {
     git('-C',main,'rev-parse','HEAD').trim()===s.baseSha &&
     !git('-C',main,'status','--porcelain','--untracked-files=all');
   if(!safe()) refuse('main-changed');
-  const changed=[...lines(git('diff','HEAD','--name-only','--no-renames','-z')),
-    ...lines(git('ls-files','--others','--exclude-standard','-z'))].filter(f=>f!==file);
-  if(changed.some(f=>!files.includes(f)&&!s.localConfig?.includes(f))||
-    files.some(f=>!changed.includes(f))) refuse('scope');
+  const {unlisted,missing}=scope(s,file);
+  if(unlisted.length||missing.length) refuse('scope');
   const signature=f=>fs.existsSync(f)?hash(fs.readFileSync(f)):null;
   const signatures=files.map(signature);
   if(fingerprint('.',dir)!==s.digest) refuse('workspace-changed');
@@ -73,16 +72,33 @@ function deliver(s,dir,file) {
 }
 
 function main(op,name,arg,...extra) {
-  if(process.env.PIPELINE_RUNNING||!/^[a-zA-Z0-9][\w-]*$/.test(name??'')||extra.length) refuse('usage');
+  const build=['maven-init','maven','maven-check'].includes(op);
+  const dispatch=['begin','note','checkpoint'].includes(op);
+  if(process.env.PIPELINE_RUNNING||!/^[a-zA-Z0-9][\w-]*$/.test(name??'')||(!build&&!dispatch&&extra.length)) refuse('usage');
   const dir='openspec/changes/'+name+'/',file=dir+'workflow-state.json';
   const db=databasePath();
   if(fs.existsSync(db)||fs.realpathSync(file)!==path.resolve(file)) refuse('wrong-workspace');
-  const s=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''));
+  const raw=fs.readFileSync(file,'utf8');
+  const s=JSON.parse(raw.replace(/^\uFEFF/,''));
   if(s.changeName!==name||s.worktreeBranch!=='pipeline/'+name||git('branch','--show-current').trim()!==s.worktreeBranch)
     refuse('workspace-mismatch');
+  if(op==='facts'&&arg===undefined) return facts(s,file,path.dirname(db));
+  if(dispatch) return work(op,arg===undefined?[]:[arg,...extra],s,dir,path.dirname(db),()=>{
+    if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
+    s.updatedAt=Date.now();
+    save(file,s);
+  });
+  if(build) {
+    let snapshot=fs.readFileSync(file,'utf8');
+    return maven(op,arg===undefined?[]:[arg,...extra],s,dir,()=>{
+      if(fs.readFileSync(file,'utf8')!==snapshot) refuse('state-changed');
+      save(file,s);
+      snapshot=JSON.stringify(s,null,2)+'\n';
+    });
+  }
   if(['card','event'].includes(op)) {
     const list=fs.existsSync(dir+'tasks.md')?fs.readFileSync(dir+'tasks.md','utf8'):'';
-    const boxes=[...list.matchAll(/^\s*[-*]\s+\[([ xX])\]\s+([\d.]+)/gm)];
+    const boxes=[...list.matchAll(/^\s*[-*+]\s+\[([ xX])\]\s+([\d.]+)/gm)];
     const done=new Set((s.completedBatches??[]).flatMap(id=>s.batches?.[id]??[]));
     const completed=boxes.filter(m=>m[1]!==' '&&done.has(m[2])).map(m=>m[2]);
     const stage=({INIT:'plan',ARTIFACTS_READY:'specReview',SPEC_PAUSED:'specReview',REVIEW_PASSED:'work',
@@ -98,7 +114,7 @@ function main(op,name,arg,...extra) {
     if(op==='event') {
       if(!/^(start|batch|stage|decision|test|pause|resume|finish)$/.test(arg??'')) refuse('event-type');
       const record={at:now,kind:arg,mode:s.mode,phase:s.phase,status:s.executionStatus,accepted:completed.length,
-        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,version:'3.2.0'};
+        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,version:'4.0.0'};
       for(const k of ['elapsedMs','passed','failed','baseline','inputTokens','outputTokens','mavenMs','mavenRuns'])
         if(Number.isSafeInteger(s.metrics?.[k])&&s.metrics[k]>=0) record[k]=s.metrics[k];
       fs.appendFileSync(log,JSON.stringify(record)+'\n');
@@ -110,7 +126,9 @@ function main(op,name,arg,...extra) {
     const metrics=s.metrics??{};
     const tests=['passed','failed','baseline'].every(k=>Number.isSafeInteger(metrics[k]))?
       '最近测试 · 通过 '+metrics.passed+' · 失败 '+metrics.failed+'（存量 '+metrics.baseline+'）':'';
-    return {markdown:[arg==='brief'?summary.split('\n').slice(0,4).join('\n'):summary,counts,tests,
+    const env=s.buildEnvironment;
+    const buildInfo=env&&arg!=='brief'?`Maven ${env.mavenVersion??'?'} · JDK ${env.javaVersion??'?'} · ${env.configMode??'待核实'} · Nexus ${env.nexusReachable==null?'未探测':env.nexusReachable?'可达':'未通过'} · ${env.executionMode} · ${env.reason}`:'';
+    return {markdown:[arg==='brief'?summary.split('\n').slice(0,4).join('\n'):summary,counts,buildInfo,tests,
       arg==='detail'?'本地断点 · '+s.phase+' · '+(s.mode==='idle'?'闲时':'普通'):''].filter(Boolean).join('\n\n')};
   }
   if(op==='deliver'&&!arg) return withDeliveryLock(()=>deliver(s,dir,file));

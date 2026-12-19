@@ -7,7 +7,7 @@
 
 ## 审查输入
 
-1. **变更 Diff**：在 worktree 内执行 `git diff HEAD`（调用前主代理已执行 `git add -N .`，确保新建文件已在 diff 中；若为第 2 轮复审，仅审查主代理指定的「本轮修复新增 diff」）。
+1. **变更 Diff**：在 worktree 内执行 `git diff HEAD`（调用前主代理已执行 `git add -N -- <确认属于变更的新文件>`，确保新建文件已在 diff 中；若为第 2 轮复审，仅审查主代理指定的「本轮修复新增 diff」）。
 2. **项目规范**：读取项目根目录及规范目录下的红线文档（优先 `CLAUDE.md` / `AGENTS.md` / `.claude/rules/`）。
 3. **拍板上下文**：读取 `openspec/changes/<name>/explore.md` 拍板表与 `design.md`，避免把设计已拍板的形态误报为违规。
 

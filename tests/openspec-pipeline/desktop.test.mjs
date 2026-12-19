@@ -239,3 +239,252 @@ test('prerequisite archive accepts only a separate prior change and its own spec
   assert.equal(merge('next').commit,sha);
   assert.equal(f.git('-C',f.main,'rev-parse','HEAD'),sha);
 });
+
+function reviewed(t) {
+  const f=fixture(t);
+  const dir='openspec/changes/sample';
+  const source=path.join(f.main,dir);
+  fs.mkdirSync(path.join(source,'specs/total'),{recursive:true});
+  for (const [file,text] of Object.entries({
+    'explore.md':'Approved: compute totals.',
+    'proposal.md':'## Why\n\nWe need to compute totals.\n\n## What Changes\n\n- Add totals',
+    'design.md':'Add the input numbers.',
+    'tasks.md':'- [ ] 1.1 Calculate total',
+    'specs/total/spec.md':'## ADDED Requirements\n\n### Requirement: Total\nThe system SHALL compute the total.\n\n#### Scenario: Addition\n- **WHEN** numbers are provided\n- **THEN** the total is returned\n'
+  })) fs.writeFileSync(path.join(source,file),text);
+  const command=(op,...args)=>f.run(op==='bind'?f.work:f.main,'pre-apply',op,'sample',...args);
+  const {digest,error}=command('snapshot');
+  assert.equal(error,undefined);
+  const seal=()=>command('seal',digest,'1');
+  const link=()=>{
+    f.git('-C',f.main,'worktree','add','-q','-b',f.state.worktreeBranch,f.work);
+    fs.mkdirSync(f.dir,{recursive:true});
+    for (const file of fs.readdirSync(source,{recursive:true})) {
+      if (file==='workflow-state.json') continue;
+      const src=path.join(source,file),dst=path.join(f.dir,file);
+      if (fs.statSync(src).isDirectory()) fs.mkdirSync(dst,{recursive:true});
+      else fs.copyFileSync(src,dst);
+    }
+  };
+  return {...f,source,command,seal,link};
+}
+
+test('reviewed primary documents resume directly after verified transfer',t=>{
+  const f=reviewed(t);
+  fs.writeFileSync(path.join(f.main,'file'),'unrelated');
+  assert.equal(f.seal().phase,'REVIEW_PASSED');
+  assert.equal(f.seal().error,'checkpoint-conflict');
+  assert.equal(f.inspect('idle').preApply,true);
+  f.link();
+  assert.equal(f.inspect('idle').action,'bind-pre-apply');
+  const target=path.join(f.dir,'design.md');
+  fs.writeFileSync(target,'bad copy');
+  assert.equal(f.command('bind','idle').error,'sync-required');
+  fs.copyFileSync(path.join(f.source,'design.md'),target);
+  assert.equal(f.command('bind','idle','--no-merge').action,'apply');
+  assert.equal(f.inspect('normal').requireDelivery,true);
+  assert.equal(f.inspect('normal').action,'apply');
+  assert.equal(fs.existsSync(path.join(f.source,'workflow-state.json')),false);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir,'workflow-state.json'))).reviewRounds.artifacts,1);
+  fs.appendFileSync(target,' changed');
+  assert.equal(f.inspect('normal').action,'revalidate');
+});
+
+test('review is bound to the exact snapshot, changed documents route to review',t=>{
+  const f=reviewed(t);
+  const design=path.join(f.source,'design.md');
+  const original=fs.readFileSync(design);
+  fs.appendFileSync(design,' changed');
+  assert.equal(f.seal().error,'review-outdated');
+  fs.writeFileSync(design,original);
+  f.seal();
+  fs.appendFileSync(design,' changed');
+  f.link();
+  const out=f.command('bind','normal');
+  assert.equal(out.action,'review-spec');
+  assert.deepEqual(out.changed,['openspec/changes/sample/design.md']);
+  assert.equal(f.inspect('normal').phase,'ARTIFACTS_READY');
+});
+
+test('missing artifacts require planning and checked tasks block transfer',t=>{
+  const f=reviewed(t);
+  f.seal();
+  fs.unlinkSync(path.join(f.source,'proposal.md'));
+  f.link();
+  const tasks=path.join(f.dir,'tasks.md');
+  fs.writeFileSync(tasks,'- [x] 1.1 done');
+  assert.equal(f.command('bind','normal').error,'already-applying');
+  fs.copyFileSync(path.join(f.source,'tasks.md'),tasks);
+  assert.equal(f.command('bind','normal').action,'plan');
+});
+
+test('committing only reviewed documents preserves the optional confirmation point',t=>{
+  const f=reviewed(t);
+  f.seal();
+  f.git('-C',f.main,'add','openspec',':(exclude)openspec/changes/sample/workflow-state.json');
+  f.git('-C',f.main,'-c','user.name=test','-c','user.email=test@example.com','commit','-qm','docs');
+  f.link();
+  const out=f.command('bind','normal','--pause-after-spec');
+  assert.equal(out.reuse,true);
+  assert.equal(out.action,'await-confirmation');
+});
+
+test('code baseline changes require review even with identical documents',t=>{
+  const f=reviewed(t);
+  f.seal();
+  fs.writeFileSync(path.join(f.main,'file'),'new implementation');
+  f.git('-C',f.main,'-c','user.name=test','-c','user.email=test@example.com','commit','-qam','code');
+  f.link();
+  const out=f.command('bind','normal');
+  assert.equal(out.baseChanged,true);
+  assert.equal(out.action,'review-spec');
+});
+
+test('invalid strict validation or missing decisions cannot create a checkpoint',t=>{
+  const f=reviewed(t);
+  fs.writeFileSync(path.join(f.source,'specs/total/spec.md'),'not a delta');
+  assert.equal(f.command('snapshot').error,'spec-invalid');
+  fs.unlinkSync(path.join(f.source,'explore.md'));
+  assert.equal(f.command('snapshot').error,'missing-artifacts');
+  assert.equal(fs.existsSync(path.join(f.source,'workflow-state.json')),false);
+});
+
+test('Maven preflight persists policy and receipts without advancing a batch', t=>{
+  const f=fixture(t);
+  f.create();
+  fs.writeFileSync(path.join(f.work,'.gitignore'),'target/');
+  fs.writeFileSync(path.join(f.work,'pom.xml'),'<project/>');
+  const scriptsCopy=path.join(f.main,'skills/openspec-pipeline/scripts');
+  fs.cpSync(scripts,scriptsCopy,{recursive:true});
+  const helper=path.join(f.main,'skills/maven-mirror-switch/scripts/maven.py');
+  fs.mkdirSync(path.dirname(helper),{recursive:true});
+  fs.writeFileSync(helper,`import json,sys,pathlib
+if sys.argv[1]=='auto':
+    assert '--skip-git' in sys.argv
+    print(json.dumps(dict(exitCode=0, offlineVerified=True, fingerprint='a'*64, skipGit=True)))
+else:
+    assert sys.argv[1:]==['run','--expected','a'*64,'--skip-git','--','test','-Dtest=A']
+    p=pathlib.Path('target/surefire-reports/TEST-A.xml')
+    p.parent.mkdir(parents=True,exist_ok=True)
+    print('large build log',file=sys.stderr)
+    if p.exists():
+        p.write_text('<testsuite tests="1"/>')
+        print(json.dumps(dict(exitCode=0,reason='ok',fingerprint='a'*64,lastSummary=[1,0,0,0])))
+        sys.exit(0)
+    p.write_text('<testsuite/>')
+    print(json.dumps(dict(exitCode=1,reason='build')))
+    sys.exit(1)
+`);
+  const run=(op,...args)=>{
+    const r=spawnSync(process.execPath,[path.join(scriptsCopy,'native.mjs'),op,'sample',...args],
+      {cwd:f.work,encoding:'utf8'});
+    return [r.status,JSON.parse(r.stdout)];
+  };
+  assert.equal(run('maven','test')[1].error,'maven-preflight-required');
+  assert.equal(run('maven-init','--skip-git')[0],0);
+  const [code,result]=run('maven','test','-Dtest=A');
+  assert.equal(code,1);
+  assert.equal(JSON.parse(fs.readFileSync(result.receipt)).xml.length,1);
+  assert.match(fs.readFileSync(result.output,'utf8'),/large build log/);
+  const check=(r,args='-Dtest=A')=>run('maven-check',path.basename(r.receipt),'test',args)[1].candidate;
+  assert.equal(check(result),false);
+  const [,good]=run('maven','test','-Dtest=A');
+  assert.equal(check(good),true);
+  assert.equal(check(good,'-Dtest=B'),false);
+  fs.writeFileSync(path.join(f.work,'file'),'changed');
+  assert.equal(check(good),false);
+  fs.writeFileSync(path.join(f.work,'file'),'before');
+  fs.writeFileSync(path.join(f.work,'target/surefire-reports/TEST-A.xml'),'replaced');
+  assert.equal(check(good),false);
+  fs.writeFileSync(helper,'raise SystemExit(2)');
+  assert.equal(run('maven-init')[0],1);
+  const checkpoint=JSON.parse(fs.readFileSync(path.join(f.dir,'workflow-state.json')));
+  assert.equal(checkpoint.buildEnvironment.offlineVerified,false);
+  assert.deepEqual(checkpoint.completedBatches,[]);
+});
+test('one dispatch spans two checkpoints, interruption preserves notes, only reviewed work advances',t=>{
+  const f=fixture(t);
+  f.create();
+  const tasks=path.join(f.dir,'tasks.md');
+  const run=(op,...args)=>f.run(f.work,'native',op,'sample',...args);
+  fs.writeFileSync(tasks,'- [ ] 1.1 Foo\n- [ ] 2.1 Bar');
+  Object.assign(f.state,{phase:'REVIEW_PASSED',mode:'idle',digest:f.inspect('idle').digest,
+    batches:{B1:['1.1'],B2:['2.1']},reviewRounds:{artifacts:1}});
+  f.save();
+  assert.equal(run('begin','B1,B1').error,'batch-unavailable');
+  assert.deepEqual(run('begin','B1,B2').tasks,['1.1','2.1']);
+  assert.equal(run('begin','B1').error,'not-ready');
+  fs.writeFileSync(tasks,'- [x] 1.1 Foo\n- [ ] 2.1 Bar');
+  assert.equal(run('note','B1','API and test A').accepted,false);
+  const paused=f.inspect('idle');
+  assert.equal(paused.action,'reconcile');
+  assert.deepEqual(paused.completedBatches,[]);
+  assert.equal(run('facts').pendingNotes[0].group,'B1');
+  assert.equal(run('checkpoint',paused.digest).error,'incomplete-work');
+  fs.writeFileSync(tasks,'- [x] 1.1 Foo\n- [x] 2.1 Bar');
+  run('note','B2','test B');
+  assert.equal(run('checkpoint',paused.digest).error,'review-outdated');
+  assert.deepEqual(run('checkpoint',f.inspect('idle').digest).accepted,['B1','B2']);
+  assert.equal(run('facts').lastDispatch.notes.length,2);
+  assert.equal(f.inspect('idle').action,'resume-batches');
+  assert.equal(run('begin','B1').error,'batch-unavailable');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.dir,'workflow-state.json'))).reviewRounds.artifacts,1);
+});
+
+test('facts shows dirty main, overlapping and unlisted files and true index together',t=>{
+  const f=fixture(t);
+  f.create();
+  fs.writeFileSync(path.join(f.main,'file'),'dirty');
+  fs.writeFileSync(path.join(f.work,'file'),'mine');
+  fs.writeFileSync(path.join(f.work,'extra.md'),'extra');
+  f.state.deliveryFiles=['file','missing'];
+  f.save();
+  const facts=f.run(f.work,'native','facts','sample');
+  assert.deepEqual(facts.overlap,['file']);
+  assert.deepEqual(facts.unlisted,['extra.md']);
+  assert.deepEqual(facts.missing,['missing']);
+  assert.equal(facts.mainDirtyCount,1);
+  assert.equal(facts.staged,0);
+  assert.equal(facts.recordedStep,null);
+  assert.equal(f.git('-C',f.work,'diff','--cached','--name-only'),'');
+});
+
+test('legacy 44-task plan can defer a partially checked group, run independent work, then resume',t=>{
+  const f=fixture(t);
+  f.create();
+  const state=path.join(f.dir,'workflow-state.json');
+  const tasks=path.join(f.dir,'tasks.md');
+  const run=(op,...args)=>f.run(f.work,'native',op,'sample',...args);
+  const setBlocked=ids=>{
+    const s=JSON.parse(fs.readFileSync(state));
+    fs.writeFileSync(state,JSON.stringify({...s,envBlockedTasks:ids}));
+  };
+  const digest=()=>f.inspect('idle').digest;
+  const ids=Array.from({length:44},(_,i)=>String(i+1));
+  const check=done=>fs.writeFileSync(tasks,ids.map(id=>'- ['+(done.includes(id)?'x':' ')+'] '+id+' task').join('\n'));
+  check(ids.slice(0,6));
+  Object.assign(f.state,{phase:'APPLYING',mode:'idle',digest:digest(),completedBatches:['B1','B2'],
+    batches:{B1:ids.slice(0,4),B2:ids.slice(4,6),B3:ids.slice(6,11),B4:ids.slice(11,15),B5:['16'],B6:ids.slice(16)}});
+  f.save();
+  run('begin','B3,B4');
+  check(ids.slice(0,12));
+  run('note','B3','cache A green');
+  setBlocked(['13']);
+  assert.equal(run('checkpoint',digest()).error,'environment-blocked');
+  assert.deepEqual(run('checkpoint',digest(),'defer'),{accepted:['B3'],deferred:['B4'],remaining:33});
+  assert.equal(run('begin','B4').error,'batch-unavailable');
+  run('begin','B5');
+  check([...ids.slice(0,12),'16']);
+  run('note','B5','B5 green');
+  setBlocked(['13','16']);
+  assert.equal(run('checkpoint',digest()).error,'environment-blocked');
+  setBlocked(['13']);
+  assert.deepEqual(run('checkpoint',digest()).accepted,['B5']);
+  setBlocked([]);
+  assert.deepEqual(run('begin','B4').resuming[0].checked,['12']);
+  check(ids.slice(0,16));
+  run('note','B4','new receipt');
+  assert.equal(run('checkpoint',digest()).remaining,28);
+  assert.deepEqual(run('facts').deferredGroups,{});
+  assert.deepEqual(f.inspect('idle').completedBatches,['B1','B2','B3','B5','B4']);
+});
