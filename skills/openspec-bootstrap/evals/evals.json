@@ -8,7 +8,8 @@
       "expected_output": "在 Java / Maven 项目上（pom.xml 里声明了 JPA 和 Lombok）：探测到 java（构建工具 maven、持久化 jpa、lombok yes），出计划后执行，写入 full 档配置、三个模板和 bootstrap.json，验证通过",
       "expectations": [
         "依次运行了 scripts/bootstrap.mjs 的 detect、plan、apply、verify",
-        "openspec/config.yaml 有 11 行 context 和 15 条规则",
+        "openspec/config.yaml 有 12 行 context 和 15 条规则",
+        "按业务结果分组，场景可追溯，先测试后实现，包含独立风险复验和受控 Maven 入口",
         "没有询问构建工具、持久化和是否用 Lombok，因为都从 pom.xml 探测到了",
         "汇报里列出了可选模块（领域事件完整性），但没有擅自安装"
       ]

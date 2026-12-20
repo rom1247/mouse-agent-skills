@@ -55,6 +55,17 @@ function javaProject(t, extra = {}) {
   if (extra.gradle) write(dir, 'build.gradle.kts', 'plugins {}\n');
   return dir;
 }
+
+test('从技能目录联接启动时实际执行 plan 并返回 JSON', (t) => {
+  const project = javaProject(t);
+  const link = path.join(tmp(t), 'openspec-bootstrap');
+  fs.symlinkSync(path.dirname(path.dirname(SCRIPT)), link, 'junction');
+  const result = spawnSync(process.execPath, [
+    path.join(link, 'scripts', 'bootstrap.mjs'), 'plan', project,
+  ], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(result.stdout).counts.tasks, 5);
+});
 /**
  * 测试用的第二个技术栈，不属于发行资产：仓库里目前只有 java 一个栈包，
  * 「弱信号不给 high」「两个栈都有证据时判歧义」「切换栈」这些多栈行为靠它来验证。
@@ -223,7 +234,7 @@ test('plan：技术栈确定不了就报错并给可选值，不猜', (t) => {
 
 // ---------------------------------------------------------------- 写入模式
 
-test('新项目：write 模式、默认 full，写出 11 行 context、15 条规则、3 个模板和答案文件', (t) => {
+test('新项目：write 模式、默认 full，写出 12 行 context、15 条规则、3 个模板和答案文件', (t) => {
   const dir = javaProject(t);
   const plan = run(['plan', dir], dir);
   assert.equal(plan.status, 0);
@@ -231,7 +242,7 @@ test('新项目：write 模式、默认 full，写出 11 行 context、15 条规
   assert.equal(plan.json.profile, 'full');
   assert.equal(plan.json.language, '简体中文');
   assert.equal(plan.json.init.needed, false);
-  assert.equal(plan.json.counts.context, 11);
+  assert.equal(plan.json.counts.context, 12);
   assert.deepEqual(Object.fromEntries(Object.entries(plan.json.counts).filter(([k]) => bs.RULE_ARTIFACTS.includes(k))), { proposal: 2, specs: 2, design: 6, tasks: 5 });
   assert.equal('content' in plan.json.config, false, 'write/merge 模式不重复输出整份文件，diff 已足够');
   assert.ok(plan.json.config.diff.length > 0);
@@ -244,7 +255,10 @@ test('新项目：write 模式、默认 full，写出 11 行 context、15 条规
   assert.deepEqual(applied.json.written, [CONFIG, 'openspec/templates/design-large.md', 'openspec/templates/design-medium.md', 'openspec/templates/design-small.md', 'openspec/bootstrap.json']);
   const text = read(dir, CONFIG);
   const lines = ctxLines(text);
-  assert.equal(lines.length, 11);
+  assert.equal(lines.length, 12);
+  assert.match(text, /流水线构建：.*maven-check/);
+  assert.doesNotMatch(text, /每个'红'仅包含|复述rules|启用 subagent 探索/);
+  assert.match(text, /风险复验：.*事务/);
   assert.deepEqual(bs.RULE_ARTIFACTS.map((a) => ruleLines(text, a).length), [2, 2, 6, 5]);
   assert.match(text, /^schema: spec-driven$/m);
   assert.ok(lines[0].startsWith('语言：所有产出物必须使用简体中文'));
@@ -257,7 +271,7 @@ test('新项目：write 模式、默认 full，写出 11 行 context、15 条规
   assert.equal(answers.version, bs.VERSION);
   assert.equal(answers.selection.stack, 'java');
   assert.deepEqual(answers.selection.options, { build: 'maven', persistence: 'jpa', lombok: 'yes' });
-  assert.equal(Object.keys(answers.managed.context).length, 11);
+  assert.equal(Object.keys(answers.managed.context).length, 12);
   assert.equal(Object.keys(answers.templates).length, 3);
   assert.equal(run(['verify', dir], dir).json.ok, true);
 });
@@ -292,14 +306,15 @@ test('--profile standard 只写基础 4 行 context，加上按构建文件探�
   const dir = javaProject(t);
   run(['apply', dir, '--profile', 'standard'], dir);
   const lines = ctxLines(read(dir, CONFIG));
-  assert.deepEqual(lines.map((l) => l.split(/[:：]/)[0].replace('**', '')), ['语言', '复述rules', '反思优化', '编辑预检', 'Lombok预检']);
+  assert.deepEqual(lines.map((l) => l.split(/[:：]/)[0].replace('**', '')), ['语言', '产物检查', '连续实施', '编辑预检', 'Lombok预检', '流水线构建']);
 });
 
 test('--modules 选装模块；模块条款不受 profile 影响', (t) => {
   const dir = javaProject(t);
   run(['apply', dir, '--profile', 'standard', '--modules', 'domain-events'], dir);
   const lines = ctxLines(read(dir, CONFIG));
-  assert.equal(lines.length, 6);
+  assert.equal(lines.length, 7);
+  assert.ok(lines.some((l) => l.startsWith('流水线构建：')));
   assert.ok(lines.some((l) => l.startsWith('事件发布完整性：')));
 });
 
@@ -317,7 +332,7 @@ test('没用 JPA、Lombok 的 Java 项目：两条对应条款不写，选项取
   assert.ok(det.json.candidates.find((c) => c.id === 'java').evidence.some((e) => e === 'pom.xml !~ lombok'), '没命中也在证据里说明');
   const applied = run(['apply', dir], dir);
   assert.equal(applied.status, 0);
-  assert.equal(applied.json.counts.context, 9);
+  assert.equal(applied.json.counts.context, 10);
   const lines = ctxLines(read(dir, CONFIG));
   assert.ok(!lines.some((l) => l.startsWith('verify场景穿透：')));
   assert.ok(!lines.some((l) => l.startsWith('Lombok预检：')));
@@ -409,7 +424,10 @@ test('generic 的验收方式可选：默认按测试验收，界面类项目可
   const walk = run(['apply', dir, '--stack', 'generic', '--set', 'verify_mode=walkthrough'], dir);
   assert.equal(walk.status, 0);
   assert.equal(walk.json.verifyMode, 'walkthrough');
-  assert.deepEqual(ruleLines(read(dir, CONFIG), 'tasks'), ['Tasks should be small enough to complete in one session.']);
+  const tasks = ruleLines(read(dir, CONFIG), 'tasks');
+  assert.equal(tasks.length, 1);
+  assert.match(tasks[0], /行为分组：.*走查/);
+  assert.doesNotMatch(tasks[0], /TDD/);
   assert.equal(run(['verify', dir], dir).json.ok, true, 'verify 按记录的验收方式重新组合');
   assert.match(run(['plan', dir, '--stack', 'java', '--set', 'verify_mode=walkthrough'], dir).stderr, /技术栈 java 没有选项 verify_mode/, '验收方式只有 generic 让用户选');
 });
@@ -429,7 +447,7 @@ test('init 时用 --language English 初始化的项目被识别为默认配置�
   assert.equal(plan.json.language, 'English');
   run(['apply', dir], dir);
   const lines = ctxLines(read(dir, CONFIG));
-  assert.equal(lines.length, 11);
+  assert.equal(lines.length, 12);
   assert.ok(!lines.some((l) => l.startsWith('Language:')), 'CLI 写的语言声明被本技能的语言规则取代，不留两套');
 });
 
@@ -460,16 +478,16 @@ test('已有自定义配置：merge 模式，保留项目条目，只补缺失�
   const lines = ctxLines(text);
   assert.equal(lines[0], '项目红线：订单金额必须用 BigDecimal.', '项目自己的 context 行原样保留');
   assert.equal(lines[1], '语言：所有产出物必须使用简体中文.');
-  assert.equal(lines.length, 5, '项目 2 行 + 基础集 3 行');
+  assert.equal(lines.length, 6, '项目 2 行 + 基础集与 Maven 4 行');
   assert.equal(ruleLines(text, 'proposal')[0], '提案必须写明回滚方案.', '项目自己的规则排在前面，原样保留');
   assert.equal(ruleLines(text, 'proposal').length, 3);
-  assert.equal(ruleLines(text, 'proposal')[1], '启用 subagent 探索与本需求相关的代码实现及依赖，并进行代码与数据结构的变更影响分析及复用评估；同会话 ff-plan 或 explore.md 已含充分勘察结论时可直接采用，不强制新开 subagent.');
+  assert.match(ruleLines(text, 'proposal')[1], /影响分析：.*复用已有探索/);
   assert.equal(ruleLines(text, 'tasks')[0], '每个任务不超过半天.');
   assert.equal(ruleLines(text, 'tasks').length, 6);
   assert.equal(ruleLines(text, 'specs').length, 2, '缺失的 artifact 键被新建');
   assert.equal(ruleLines(text, 'design').length, 6);
   assert.match(text, /operations:\n  apply:\n    guidance:\n      - Keep test summaries concise\n?$/, '无关段落原样保留');
-  assert.deepEqual(actions(applied.json.changes.context), { '语言：所有产出物': 'keep', '复述rules：': 'add', '反思优化：': 'add', '编辑预检：': 'add' });
+  assert.deepEqual(actions(applied.json.changes.context), { '语言：所有产出物': 'keep', '产物检查：': 'add', '连续实施：': 'add', '编辑预检：': 'add', '流水线构建：': 'add' });
 });
 
 test('已有同名条目但写法不同、且不是本技能写的：不替项目做决定', (t) => {
@@ -490,7 +508,7 @@ test('generic 合并界面项目配置：走查保留自定义任务规则，默
   const byDefault = run(['plan', dir, '--stack', 'generic'], dir);
   assert.deepEqual(
     byDefault.json.config.changes.rules.tasks.filter((c) => c.action === 'add').map((c) => c.key),
-    ['严格按照 TDD', '过程不能包含一整个类', '对应的类/接口', '测试用例必须覆盖不同业务场景'],
+    ['行为组 TDD：', '验证范围：', '风险复验：', '场景映射：'],
   );
 
   const args = [dir, '--stack', 'generic', '--set', 'verify_mode=walkthrough'];
@@ -518,10 +536,10 @@ test('配置里完全没有 context / rules 键时补上', (t) => {
   run(['apply', dir, '--profile', 'standard'], dir);
   const text = read(dir, CONFIG);
   assert.match(text, /^schema: spec-driven\n\ncontext: \|\n {2}语言/m);
-  assert.equal(ctxLines(text).length, 4);
+  assert.equal(ctxLines(text).length, 5);
   const parsed = bs.parseConfig(text);
   assert.equal(parsed.rules.order.join(','), 'proposal,specs,design,tasks');
-  assert.equal(parsed.rules.artifacts.tasks.items.at(-1).text, 'TDD 中的测试用例必须覆盖不同业务场景以及边界场景，不能遗漏各个spec文档中提及的场景.');
+  assert.match(parsed.rules.artifacts.tasks.items.at(-1).text, /场景映射：.*边界/);
   assert.match(text, /  apply:\n    guidance:\n      - 自己的指导\n/, '无关段落保留');
 });
 
@@ -613,7 +631,7 @@ test('资产更新后重跑：项目没改过的条目被更新，项目改过�
   write(dir, CONFIG, edited);
   const assets = patchedAssets(t, (a) => {
     const ctx = readJson(path.join(a, 'base/context.json'));
-    ctx.find((i) => i.key === '反思优化：').text += '（v2 补充）';
+    ctx.find((i) => i.key === '连续实施：').text += '（v2 补充）';
     writeJson(path.join(a, 'base/context.json'), ctx);
     const rules = readJson(path.join(a, 'base/rules.json'));
     rules.design.find((i) => i.key === '判级素材').text = `${rules.design.find((i) => i.key === '判级素材').text}（v2）`;
@@ -621,14 +639,14 @@ test('资产更新后重跑：项目没改过的条目被更新，项目改过�
   });
   const plan = run(['plan', dir, '--assets', assets], dir);
   assert.equal(plan.json.config.mode, 'merge');
-  assert.equal(actions(plan.json.config.changes.context)['反思优化：'], 'update');
+  assert.equal(actions(plan.json.config.changes.context)['连续实施：'], 'update');
   assert.equal(actions(plan.json.config.changes.context)['apply纪律：'], 'conflict');
   assert.equal(actions(plan.json.config.changes.rules.design)['判级素材'], 'update');
   const applied = run(['apply', dir, '--assets', assets], dir);
   assert.equal(applied.status, 0);
   assert.ok(applied.json.warnings.some((w) => /apply纪律：.*项目后来改过/.test(w)), '冲突条目在结果里点名');
   const text = read(dir, CONFIG);
-  assert.ok(ctxLines(text).includes('**反思优化：完成每个artifact后，反思是否有需要优化的，有则进行优化.**（v2 补充）'));
+  assert.ok(ctxLines(text).some((l) => l.startsWith('连续实施：') && l.endsWith('（v2 补充）')));
   assert.ok(ctxLines(text).some((l) => l.startsWith('apply纪律（项目调整版）')), '项目改过的版本保留');
   assert.ok(ruleLines(text, 'design')[1].endsWith('（v2）'));
 });
@@ -711,7 +729,7 @@ test('Java full 启用领域事件模块后，保留 JPA、Lombok 和分级设�
   assert.ok(ruleLines(text, 'proposal').some((line) => line.includes('现有文件、数据库表或对外接口')));
   assert.ok(ruleLines(text, 'specs').some((line) => line.includes('Given/When/Then')));
   assert.ok(ruleLines(text, 'design').some((line) => line.includes('单张表或集合')));
-  assert.ok(ruleLines(text, 'tasks').some((line) => line.includes('严格按照 TDD')));
+  assert.ok(ruleLines(text, 'tasks').some((line) => line.includes('行为组 TDD：')));
 });
 
 test('不同技术栈、档位和选装模块的规则键唯一，条件规则仅在匹配时生效', () => {
@@ -743,7 +761,7 @@ test('不同技术栈、档位和选装模块的规则键唯一，条件规则�
           assert.equal(keys.has('事件发布完整性：'), modules.includes('domain-events'), scenario);
           assert.equal(keys.has('Lombok预检：'), options.lombok === 'yes', scenario);
           assert.equal(keys.has('verify场景穿透：'), profile === 'full' && options.persistence === 'jpa', scenario);
-          assert.equal(comp.rules.tasks.some((i) => i.key === '严格按照 TDD'), sel.verify_mode === 'tests', scenario);
+          assert.equal(comp.rules.tasks.some((i) => i.key === '行为组 TDD：'), sel.verify_mode === 'tests', scenario);
         }
       }
     }
@@ -802,7 +820,7 @@ test('折叠块里追加多行时，每行前面空一行，才不会并成一�
   const text = read(dir, CONFIG);
   const block = text.slice(text.indexOf('context: >-'), text.indexOf('rules:')).split('\n').slice(1, -1);
   const content = block.map((l, i) => ({ l, i })).filter((x) => x.l.trim() !== '');
-  assert.equal(content.length, 5, '项目原有 1 行 + 基础集 4 行');
+  assert.equal(content.length, 6, '项目原有 1 行 + 基础集与 Maven 5 行');
   for (const { i } of content.slice(1)) assert.equal(block[i - 1], '', '每一行前面是空行');
   assert.equal(ctxLines(text)[0], '自己的一行.');
 });
@@ -865,6 +883,54 @@ test('OpenSpec CLI 能原样读回写入和合并后的配置（本机没装 ope
   assert.equal(verify.json.ok, true);
   assert.deepEqual(
     verify.json.checks.find((c) => c.id === 'openspec-cli').delivered.map((d) => `${d.artifact} ${d.delivered}/${d.expected}`),
-    ['proposal 2/2', 'specs 2/2', 'design 6/6', 'tasks 5/5', 'apply 12/12'],
+    ['proposal 2/2', 'specs 2/2', 'design 6/6', 'tasks 5/5', 'apply 13/13'],
   );
+});
+
+test('升级 1.x 管理的规则，保留改写条目并提示，第二次执行没有新增或覆盖', (t) => {
+  const dir = javaProject(t);
+  const v1 = patchedAssets(t, (a) => {
+    for (const file of ['context', 'rules']) {
+      const target = path.join(a, 'base', file + '.json');
+      const data = readJson(target);
+      const items = Array.isArray(data) ? data : Object.values(data).flat();
+      for (const it of items.filter((item) => item.previousKey)) {
+        it.key = it.previousKey;
+        it.text = it.key + ' 旧版规则';
+        delete it.previousKey;
+      }
+      writeJson(target, data);
+    }
+  });
+  assert.equal(run(['apply', dir, '--assets', v1], dir).status, 0);
+  const old = read(dir, CONFIG).replace('对应的类/接口 旧版规则', '对应的类/接口 项目定制');
+  write(dir, CONFIG, old);
+  const plan = run(['plan', dir], dir).json;
+  assert.equal(read(dir, CONFIG), old);
+  assert.equal(actions(plan.config.changes.context)['连续实施：'], 'update');
+  assert.equal(actions(plan.config.changes.rules.tasks)['行为组 TDD：'], 'update');
+  assert.equal(actions(plan.config.changes.rules.tasks)['风险复验：'], 'conflict');
+  const first = run(['apply', dir], dir);
+  assert.equal(first.status, 0);
+  assert.ok(first.json.warnings.some((w) => w.includes('对应的类/接口')));
+  const updated = read(dir, CONFIG);
+  assert.match(updated, /对应的类\/接口 项目定制/);
+  assert.doesNotMatch(updated, /旧版规则/);
+  assert.match(updated, /行为组 TDD：.*参数化/);
+  assert.equal(ruleLines(updated, 'tasks').length, 5);
+  assert.deepEqual(run(['plan', dir], dir).json.config.diff, []);
+  assert.equal(run(['apply', dir], dir).status, 0);
+  assert.equal(read(dir, CONFIG), updated);
+  const check = run(['verify', dir], dir).json.checks.find((x) => x.id === 'config');
+  assert.ok(check.modifiedByProject.some((key) => key.includes('风险复验')));
+});
+
+test('Gradle 不引入 Maven 入口，测试模式与走查模式独立', (t) => {
+  const dir = tmp(t);
+  write(dir, 'build.gradle', 'plugins {}');
+  write(dir, CONFIG, initDefault());
+  const out = run(['apply', dir, '--stack', 'java'], dir);
+  assert.equal(out.status, 0);
+  assert.doesNotMatch(read(dir, CONFIG), /maven-init/);
+  assert.match(read(dir, CONFIG), /行为组 TDD：/);
 });

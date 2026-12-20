@@ -115,6 +115,13 @@
       "text": "Lombok预检：每轮编辑批次前把 Lombok 语义过一遍（staticName 私有化构造、@Data 无 builder）."
     },
     {
+      "key": "流水线构建：",
+      "when": {
+        "build": "maven"
+      },
+      "text": "流水线构建：原生 openspec-pipeline 使用项目指定工具链与 native.mjs maven-init、maven 和 maven-check。遵守项目 Wrapper 规定，不另起裸 mvn 或用管道截断结果。"
+    },
+    {
       "key": "verify场景穿透：",
       "profile": "full",
       "when": {
@@ -136,7 +143,7 @@
   },
   "notes": [
     "Java/Maven 项目在 git worktree 里执行 Maven 时，若 git-commit-id-plugin 报兼容性错误，加 -Dmaven.gitcommitid.skip=true。",
-    "依赖从用户级 ~/.m2 解析，新 worktree 不需要额外安装步骤。",
+    "原生 Pipeline 4.0 统一用 native.mjs maven-init 和 maven，诊断也不裸跑 mvn。下列 Maven 命令仅供独立开发参考。",
     "领域事件核对属于选装模块（--modules domain-events），不会默认写入。",
     "JPA、Lombok 两条按构建文件（根目录和一层子模块的 pom.xml、build.gradle）里有没有声明来定；依赖只在远端父 POM 里声明时探测不到，用 --set persistence=jpa 或 --set lombok=yes 补上。"
   ]

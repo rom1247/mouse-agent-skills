@@ -4,12 +4,14 @@
     "text": "语言：所有产出物必须使用{{language}}."
   },
   {
-    "key": "复述rules：",
-    "text": "复述rules：对于每一个artifact，执行指令'openspec instructions xxxx'后，开始编写前，复述该 artifact 对应的 rules；如果没有则不需要复述."
+    "key": "产物检查：",
+    "text": "产物检查：编写前读取对应 instructions 和项目规则，完成后核对遗漏、冲突和越界，只汇报影响交付的差异。",
+    "previousKey": "复述rules："
   },
   {
-    "key": "反思优化：",
-    "text": "**反思优化：完成每个artifact后，反思是否有需要优化的，有则进行优化.**"
+    "key": "连续实施：",
+    "text": "连续实施：按业务目标和共享代码组织工作。同一服务、调用链或夹具由同一代理连续处理，按验收点保存进度。仅在独立模块、上下文退化或需独立诊断时切换编码代理。",
+    "previousKey": "反思优化："
   },
   {
     "key": "编辑预检：",
@@ -23,12 +25,12 @@
   {
     "key": "verify后审查：",
     "profile": "full",
-    "text": "verify后审查：verify 通过后，检查可用技能列表中是否真实存在 code-review（用户级技能已安装且未被禁用）；存在则调用它执行双轴审查：Standards 轴对照 AGENTS.md 各分层规范与通用坏味道基线、Spec 轴对照本 change 的 specs，审查完整 diff；不存在则向用户说明并跳过此步，不阻塞流程."
+    "text": "verify后审查：流水线内沿用独立双审，不重复启动审查。单独 verify 通过后，可用时调用 code-review 对照项目规范与规格检查完整 diff，不可用时说明。"
   },
   {
     "key": "apply装载：",
     "profile": "full",
-    "text": "apply装载：apply 开始实施前，检查可用技能列表是否存在 tdd；存在则先调用其装载参考（好测试标准与反模式），再按 tasks 的红绿重构执行."
+    "text": "apply装载：自动测试项目按行为组先测试后实现。需要测试设计指导时按需读取 tdd，同一上下文复用已读规范。走查项目按验收步骤执行。"
   },
   {
     "key": "诊断纪律：",
@@ -38,6 +40,6 @@
   {
     "key": "design深模块词汇：",
     "profile": "full",
-    "text": "design深模块词汇：design 判级为「大」时，若存在 codebase-design 技能，则在撰写实现位置映射表/seam 取舍前先调用其装载深模块词汇（module/interface/depth/seam/adapter）参考."
+    "text": "design深模块词汇：需要权衡模块边界时按需参考 codebase-design，避免为机械透传新增抽象层。"
   }
 ]

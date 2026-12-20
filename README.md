@@ -237,6 +237,8 @@ git -C "$HOME/mouse-agent-skills" pull      # 换成你的克隆位置，然后�
 
 ## 装完之后：给项目配分级工作流
 
+Bootstrap 2.0 对齐 Pipeline 4.0。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 warnings，已生成的任务保持原样。
+
 技能是用户级的，但生成 design 时读的是**项目里** `openspec/config.yaml` 的 rules。所以每个要用这套流程的项目，还要做一次项目级配置。在项目里开一个会话，说「初始化 openspec」或「把这个项目也配上」，会触发 `openspec-bootstrap`。它按项目状态决定怎么做：
 
 | 项目状态 | 行为 | 默认 profile |

@@ -24,7 +24,7 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '1.0.0';
+export const VERSION = '2.0.0';
 export const DEFAULT_ASSETS_DIR = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..', 'assets');
 export const RULE_ARTIFACTS = ['proposal', 'specs', 'design', 'tasks'];
 export const CONFIG_REL = 'openspec/config.yaml';
@@ -138,6 +138,15 @@ function findExisting(items, key) {
   if (sep <= 0) return null;
   const label = key.slice(0, sep);
   return items.find((it) => it.text.replace(/^[\s*]+/, '').startsWith(label)) ?? null;
+}
+
+// 1.x → 2.x 规则改名。只更新有旧指纹且内容未改的条目，未托管或自定义条目保留。
+function matchItem(items, item, managed) {
+  const current = findExisting(items, item.key);
+  const previous = !current && item.previousKey && findExisting(items, item.previousKey);
+  const key = previous ? item.previousKey : item.key;
+  const ex = current || previous;
+  return { ex, action: classify(ex, item, managed?.[key]), previous: Boolean(previous) };
 }
 
 /**
@@ -612,7 +621,7 @@ export function compose(sel, assets) {
     ...Object.fromEntries(Object.entries(flat).filter(([k]) => !RESERVED_OPTION_IDS.has(k) && k !== 'verify_mode')),
   };
   const active = (raw) => (!raw.profile || raw.profile === sel.profile) && matchesWhen(raw.when, ctx);
-  const make = (raw, source) => ({ key: raw.key, text: renderVars(raw.text, { language: sel.language }), source });
+  const make = (raw, source) => ({ key: raw.key, ...(raw.previousKey ? { previousKey: raw.previousKey } : {}), text: renderVars(raw.text, { language: sel.language }), source });
   const layers = [['base', assets.base], [`stack:${sel.stack}`, sel.stackDef], ...sel.moduleDefs.map((m) => [`module:${m.id}`, m])];
   const context = [];
   const rules = Object.fromEntries(RULE_ARTIFACTS.map((a) => [a, []]));
@@ -840,9 +849,8 @@ export function mergeConfig(cfg, comp, prevManaged) {
   const ctxItems = cfg.context && !cfg.context.unmanageable ? cfg.context.items : [];
   const ctxAdd = [];
   for (const item of comp.context) {
-    const ex = findExisting(ctxItems, item.key);
-    const action = classify(ex, item, prevManaged?.context?.[item.key]);
-    changes.context.push({ key: item.key, action, source: item.source });
+    const { ex, action, previous } = matchItem(ctxItems, item, prevManaged?.context);
+    changes.context.push({ key: item.key, action, source: item.source, ...(previous ? { previousKey: item.previousKey } : {}) });
     if (action === 'add') ctxAdd.push(item.text);
     else if (action === 'update') {
       need('context');
@@ -890,9 +898,8 @@ export function mergeConfig(cfg, comp, prevManaged) {
     }
     const add = [];
     for (const item of items) {
-      const ex = findExisting(existing?.items ?? [], item.key);
-      const action = classify(ex, item, prevManaged?.rules?.[art]?.[item.key]);
-      changes.rules[art].push({ key: item.key, action, source: item.source });
+      const { ex, action, previous } = matchItem(existing?.items ?? [], item, prevManaged?.rules?.[art]);
+      changes.rules[art].push({ key: item.key, action, source: item.source, ...(previous ? { previousKey: item.previousKey } : {}) });
       if (action === 'add') add.push(item.text);
       else if (action === 'update') {
         need(`rules:${art}`);
@@ -1126,6 +1133,9 @@ function computePlan(cli, assets) {
     counts: { ...counts(comp), templatesToWrite: toWrite.length },
     warnings: [
       ...sel.warnings,
+      ...[...config.changes.context, ...Object.values(config.changes.rules).flat()]
+        .filter((c) => c.previousKey && c.action !== 'update')
+        .map((c) => '保留旧项目规则「' + c.previousKey + '」，未启用「' + c.key + '」。请核对是否与连续实施冲突。'),
       ...templates.filter((t) => t.action === 'conflict').map((t) => `模板 ${t.file} 被项目改过，保留项目版本；要恢复标准版加 --replace`),
       ...(conflicts.length > 0 ? [`${conflicts.join('、')} 是本技能上次写入、但项目后来改过的条目，已保留项目版本；要恢复标准版加 --replace`] : []),
     ],
@@ -1258,13 +1268,13 @@ function runVerify(cli, assets) {
   if (!cfg) missing.push(`${CONFIG_REL} 不存在`);
   else {
     for (const item of comp.context) {
-      const ex = findExisting(cfg.context?.items ?? [], item.key);
+      const { ex } = matchItem(cfg.context?.items ?? [], item);
       if (!ex) missing.push(`context 缺少「${item.key}」`);
       else if (ex.text !== item.text) modified.push(`context「${item.key}」`);
     }
     for (const art of RULE_ARTIFACTS) {
       for (const item of comp.rules[art]) {
-        const ex = findExisting(cfg.rules?.artifacts[art]?.items ?? [], item.key);
+        const { ex } = matchItem(cfg.rules?.artifacts[art]?.items ?? [], item);
         if (!ex) missing.push(`rules.${art} 缺少「${item.key}」`);
         else if (ex.text !== item.text) modified.push(`rules.${art}「${item.key}」`);
       }
@@ -1311,9 +1321,10 @@ function runVerify(cli, assets) {
         checks.push({ id: 'openspec-cli', ok: false, detail: `openspec instructions ${art} 的输出不是 JSON` });
         break;
       }
-      const want = art === 'apply' ? comp.context.map((it) => it.key) : comp.rules[art].map((it) => it.key);
+      const want = art === 'apply' ? comp.context : comp.rules[art];
       const hay = art === 'apply' ? [String(json.context ?? '')] : (json.rules ?? []).map(String);
-      const lack = want.filter((key) => !hay.some((h) => h.includes(key)));
+      const lack = want.filter(({ key, previousKey }) => !hay.some((h) =>
+        h.includes(key) || (previousKey && h.includes(previousKey)))).map((it) => it.key);
       delivered.push({ artifact: art, expected: want.length, delivered: want.length - lack.length, lacking: lack });
     }
     if (delivered.length === RULE_ARTIFACTS.length + 1) {
@@ -1460,6 +1471,7 @@ function main(argv) {
   if (result && result.ok === false) process.exitCode = 1;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// ZCode 和 Claude 通过目录联接加载技能，argv 路径可能与模块的真实路径不同。
+if (import.meta.main) {
   main(process.argv.slice(2));
 }

@@ -1,18 +1,25 @@
 ---
 name: openspec-bootstrap
-description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 openspec/config.yaml（分级 design 规则、TDD tasks 规则、编辑预检等），并分发三级 design 模板。新项目从 openspec init 起一次配齐；已有项目按键增量合并，不动项目自己的配置。当用户说「初始化 openspec」「新项目上 openspec」「把这个项目也配上」「配置分级 design」「安装分级模板」「给项目配 spec-driven 工作流」，或要给已有 OpenSpec 的项目启用分级 design 时使用，即使只说「把这个项目也配上」也应触发。
+description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 openspec/config.yaml（分级 design 规则、行为组 TDD 和风险复验、编辑预检等），并分发三级 design 模板。新项目从 openspec init 起一次配齐；已有项目按键增量合并，不动项目自己的配置。当用户说「初始化 openspec」「新项目上 openspec」「把这个项目也配上」「配置分级 design」「安装分级模板」「给项目配 spec-driven 工作流」，或要给已有 OpenSpec 的项目启用分级 design 时使用，即使只说「把这个项目也配上」也应触发。
 license: MIT
-compatibility: 需要 OpenSpec CLI（按 2.2.0 验证）和 Node.js 22.20+
 metadata:
   author: yyl
-  version: "1.0.0"
+  version: "2.0.0"
 ---
 
 # OpenSpec Bootstrap
 
+需要 OpenSpec CLI（按 2.2.0 验证）和 Node.js 22.20+。
+
 把 OpenSpec 纪律配置装进目标项目。只写三样：`openspec/config.yaml`、`openspec/templates/` 下的三级 design 模板、记录本次选择的 `openspec/bootstrap.json`。
 
 流程只有一份。技术栈的差异都在数据包里（`assets/stacks/`），不用为不同语言改流程；确定性操作交给脚本，agent 只负责判断和沟通。
+
+## 配合 Pipeline 4.0
+
+设计级别决定模板。实施复杂度决定哪些工作可在同一上下文连续推进，验证风险决定独立复验范围。默认按业务结果规划数字任务，逐场景关联验证，允许同一行为组内合并同阶段测试。保留测试先行、权限与事务等风险验证。走查模式给出步骤和预期。Java 项目仅在 Maven 构建时加入原生流水线入口提示。
+
+升级 1.x 时检查 plan 中的 previousKey、action 和 warnings。原条目与上次托管指纹一致才自动升级。项目改写或未托管的旧规则保留并提示，不能据此声称新版已生效。用户明确要求项目适配时，定向调整冲突项、保留项目红线和自定义模板，重新 plan 并通过 openspec instructions 核对下发。只改现有 config.yaml 时不顺带创建 bootstrap.json 或替换模板，不改已生成的变更。
 
 ## 输入
 
@@ -86,7 +93,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" verify "<目标>" [--change <�
 
 ## 项目知识索引
 
-在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 3.2 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。
+在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 4.0 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。
 
 ## 汇报格式
 
