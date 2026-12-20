@@ -1,3 +1,4 @@
+import {status} from './acceptance.mjs';
 import {deliveryCheck} from './delivery-check.mjs';
 // Read-only preflight for a native ZCode session. Never dispatch an agent or a CLI.
 import fs from 'node:fs';
@@ -87,7 +88,7 @@ export function inspect(change, mode, flag, ...extra) {
   }
   if (state && Object.hasOwn(state,'preApply')) refuse('unbound-pre-apply');
   const result = {...delivery,mode,root,branch,review:mode === 'idle' ? 'serial-foreground' : 'parallel-if-available',
-    phase:state?.phase ?? null,requireDelivery:handoff,completedBatches:state?.completedBatches ?? [],
+    runId:state?.runId,phase:state?.phase ?? null,requireDelivery:handoff,completedBatches:state?.completedBatches ?? [],
     inFlight:state?.inFlight ?? null};
   if (root === primary) {
     if (state?.phase === 'COMPLETED') return {...result,action:'done'};
@@ -103,6 +104,11 @@ export function inspect(change, mode, flag, ...extra) {
   if (state.phase === 'COMPLETED') return {...result,action:'done'};
   const head=git(root,'rev-parse','HEAD');
   const cp=state.deliveryCheckpoint;
+  if(fs.existsSync(path.join(root,dir,'tasks.md'))){
+    result.acceptance=status(root,dir,gitDir,state);
+    if(['APPLIED','REGRESSION_PASSED','CODE_REVIEW_PASSED'].includes(state.phase)&&!result.acceptance.ready)
+      return {...result,action:'verify-acceptance',digest:fingerprint(root,dir)};
+  }
   if(state.phase==='CODE_REVIEW_PASSED'&&['prepared','committed'].includes(cp?.step)){
     if(head!==(cp.step==='prepared'?state.baseSha:cp.commit)) refuse('head-changed');
     return {...result,action:handoff?'handoff':'recover-delivery',recordedStep:cp.step};

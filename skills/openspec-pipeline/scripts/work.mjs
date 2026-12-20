@@ -1,3 +1,6 @@
+import {status,requireEvidence} from './acceptance.mjs';
+import {dispatchPlan} from './schedule.mjs';
+import {indexProject} from './context.mjs';
 import {deliveryCheck} from './delivery-check.mjs';
 // A dispatch can span several stable task groups. Notes never count as acceptance.
 import fs from 'node:fs';
@@ -48,17 +51,22 @@ export function work(op,args,s,dir,root,save) {
     if(ids.some(id=>tasks.get(id)!==(held[b]?.checked?.includes(id)??false))) refuse('unexpected-check');
   }
   if(op==='begin') {
-    if(args.length!==1||!['apply','resume-batches'].includes(current.action)) refuse('not-ready');
+    if(args.length>2||!arg||!['apply','resume-batches'].includes(current.action)) refuse('not-ready');
     const groups=arg.split(',');
     if(new Set(groups).size!==groups.length||groups.some(b=>!Object.hasOwn(s.batches,b)||
        s.completedBatches.includes(b)||s.batches[b].some(id=>blocked.has(id))))
       refuse('batch-unavailable');
+    if(status('.',dir,root,s).reason) refuse('review-criteria');
+    const route=dispatchPlan(s,groups,summary);
+    let context;
+    try{context=indexProject(route.query);}catch{context={warning:'search-source',misses:route.query};}
     const dispatch=randomUUID();
-    s.inFlight={dispatch,groups,tasks:groups.flatMap(b=>s.batches[b]),startedAt:Date.now(),operation:'code'};
+    s.inFlight={dispatch,groups,route,index:{reused:context.reused,sharedHits:context.sharedHits,
+      returned:context.matches?.length,files:context.matches?.map(m=>m.file),misses:context.misses},tasks:groups.flatMap(b=>s.batches[b]),startedAt:Date.now(),operation:'code'};
     s.phase='APPLYING';
     s.executionStatus='RUNNING';
     save();
-    return {...s.inFlight,resuming:groups.filter(b=>Object.hasOwn(held,b)).map(b=>held[b])};
+    return {...s.inFlight,context,resuming:groups.filter(b=>Object.hasOwn(held,b)).map(b=>held[b])};
   }
   const flight=s.inFlight;
   if(current.action!=='reconcile'||s.phase!=='APPLYING'||!flight?.dispatch||
@@ -74,8 +82,9 @@ export function work(op,args,s,dir,root,save) {
     return {recorded:arg,accepted:false};
   }
   // Explicit parent acknowledgement after reviewing the actual diff and evidence.
+  const pause=args.length===2&&['capacity','diagnosis','retry'].includes(summary);
   const defer=args.length===2&&summary==='defer';
-  if((args.length!==1&&!defer)||arg!==current.digest) refuse('review-outdated');
+  if((args.length!==1&&!defer&&!pause)||arg!==current.digest) refuse('review-outdated');
   const hasBlock=flight.tasks.some(id=>blocked.has(id));
   if(hasBlock&&!defer) refuse('environment-blocked');
   if(defer&&!hasBlock) refuse('no-environment-block');
@@ -85,8 +94,12 @@ export function work(op,args,s,dir,root,save) {
     const checked=ids.filter(id=>tasks.get(id));
     const entries=records.filter(r=>r.group===b);
     if(checked.length===ids.length&&entries.length&&!ids.some(id=>blocked.has(id))) {
+      if(flight.remaining) refuse('incomplete-work');
       accepted.push(b);
       delete held[b];
+    } else if(pause&&!checked.length&&!entries.length) {
+      if(!accepted.length) refuse('incomplete-work');
+      (flight.remaining??=[]).push(b);
     } else if(defer) {
       deferred.push(b);
       held[b]={
@@ -94,12 +107,19 @@ export function work(op,args,s,dir,root,save) {
       };
     } else refuse('incomplete-work');
   }
+  if(pause){
+    if(!flight.remaining?.length) refuse('no-remaining-work');
+    flight.stopReason=summary;
+    s.routing[flight.remaining[0]].split=summary;
+  }
+  requireEvidence(s,dir,root,accepted);
   s.deferredGroups=held;
   (s.workHistory??=[]).push({...flight,notes:records,accepted,deferred,closedAt:Date.now(),digest:current.digest});
   s.completedBatches.push(...accepted);
   s.digest=current.digest;
   delete s.inFlight;
   save();
+  try{indexProject();}catch{} // Non-authoritative cache. begin retries on the next dispatch.
   return {accepted,deferred,remaining:tasks.size-s.completedBatches.flatMap(b=>s.batches[b]).length};
 }
 
@@ -130,23 +150,48 @@ function legacyOutcome(r) {
 // Read-only diagnostics, never a substitute for deliver's locked checks.
 export function facts(s,file,root) {
   const seen=new Set();
-  const builds={dispatches:Object.create(null),classifications:Object.create(null),outcomes:Object.create(null),exceptions:[],runs:0,elapsedMs:0,failed:0,repeated:0,unreadable:0};
+  const current=new Set([...(s.workHistory??[]),s.inFlight].filter(Boolean).map(x=>x.dispatch));
+  const passedAt=new Map();
+  const timings={taskRuns:0,coldRuns:0,starts:0,prepareMs:0,allocateMs:0,releaseMs:0,unreleased:0,
+    springStarts:0,springMs:0,mysqlStarts:0,mysqlMs:0,flywayMs:0,wallMs:0,firstValidation:[],failures:[]};
+  const timeline=[];
+  const flights=[...(s.workHistory??[]),s.inFlight].filter(Boolean);
+  const builds={history:0,passedReceipts:[],intents:Object.create(null),dispatches:Object.create(null),classifications:Object.create(null),outcomes:Object.create(null),exceptions:[],runs:0,elapsedMs:0,failed:0,repeated:0,unreadable:0};
   for(const name of fs.readdirSync(root).filter(f=>/^maven-[\da-f-]+\.json$/.test(f))) {
     const src=path.join(root,name);
     try {
       if(!fs.lstatSync(src).isFile()) throw Error();
       const r=JSON.parse(fs.readFileSync(src,'utf8'));
       if(!Number.isSafeInteger(r.elapsedMs)||r.elapsedMs<0||!Number.isInteger(r.exitCode)) throw Error();
+      if(r.change&&r.change!==s.changeName||r.base&&r.base!==s.baseSha||
+        r.dispatch&&!current.has(r.dispatch)||!r.dispatch&&s.startedAt&&r.at<s.startedAt){builds.history++;continue;}
+      timeline.push({name,at:r.at,buildAt:r.environment?.buildStartedAt??(r.environment?.mode==="cold"?r.startedAt:null),startedAt:r.startedAt??r.at-r.elapsedMs,dispatch:r.dispatch,label:r.classification,
+        diagnosed:r.diagnosedAt,failed:r.exitCode!==0,method:r.diagnostic?.failures?.[0]?.method});
+      timings.wallMs+=r.wallMs??r.elapsedMs;
+      for(const k of ['springStarts','springMs','mysqlStarts','mysqlMs','flywayMs']) timings[k]+=r.startup?.[k]??0;
+      if(r.environment?.mode==='task'){
+        timings.taskRuns++;
+        if(r.environment.started) timings.starts++;
+        if(!r.environment.released) timings.unreleased++;
+        for(const k of ['prepareMs','allocateMs','releaseMs']) timings[k]+=r.environment[k]??0;
+      }else if(r.environment?.mode==='cold') timings.coldRuns++;
+      const intent=r.intent??'unknown';
+      builds.intents[intent]=(builds.intents[intent]??0)+1;
+      if(r.exitCode===0&&!r.verification?.issues?.length&&r.unchanged&&r.lastSummary?.[0]>0&&r.lastSummary.length===4&&r.lastSummary.slice(1).every(n=>n===0)&&r.xml?.length){
+        builds.passedReceipts.push(name);
+        passedAt.set(name,r.at);
+      }
       const outcome=r.diagnostic?.outcome??legacyOutcome(r);
       const label=r.classification??(r.exitCode?'unknown':'pass');
       builds.outcomes[outcome]=(builds.outcomes[outcome]??0)+1;
       builds.classifications[label]=(builds.classifications[label]??0)+1;
-      if(r.exitCode&&label!=='expected-red'||r.unchanged===false||r.intent==='red'&&!r.exitCode)
-        builds.exceptions.push({name,outcome,label});
+      if(label==='unverified'||label==='unexpected-pass'||r.exitCode&&label!=='expected-red'||r.unchanged===false||r.intent==='red'&&!r.exitCode)
+        builds.exceptions.push({name,outcome,label,intent,at:r.at,method:r.diagnostic?.failures?.[0]?.method,
+          ruling:s.buildRulings?.[name]});
       if(r.dispatch){
         const batch=builds.dispatches[r.dispatch]??={groups:r.groups,runs:0,expectedRed:0,passed:0,attention:0};
         batch.runs++;
-        if(!r.unchanged||!r.source||!r.fingerprint) batch.attention++;
+        if(label==='unverified'||!r.unchanged||!r.source||!r.fingerprint) batch.attention++;
         else if(label==='expected-red') batch.expectedRed++;
         else if(!r.exitCode&&r.lastSummary?.[0]>0&&r.lastSummary.slice(1).every(n=>!n)&&r.xml?.length) batch.passed++;
         else batch.attention++;
@@ -161,10 +206,26 @@ export function facts(s,file,root) {
       }
     } catch { builds.unreadable++; }
   }
-  const status=scope(s,file);
+  timeline.sort((a,b)=>a.startedAt-b.startedAt);
+  for(const f of flights){
+    const records=timeline.filter(r=>r.dispatch===f.dispatch&&r.startedAt>=f.startedAt);
+    const red=records.find(r=>r.label==='expected-red');
+    timings.firstValidation.push({groups:f.groups,firstCommandMs:records.length?records[0].startedAt-f.startedAt:null,
+      firstBuildMs:records[0]?.buildAt?records[0].buildAt-f.startedAt:null,
+      firstRedMs:red?red.at-f.startedAt:null});
+  }
+  for(const r of timeline.filter(r=>r.failed&&r.label!=='expected-red')){
+    const retest=s.buildRulings?.[r.name]?.retest;
+    timings.failures.push({receipt:r.name,method:r.method,diagnosticMs:r.diagnosed?r.diagnosed-r.at:null,
+      toRetestMs:passedAt.get(retest)>r.at?passedAt.get(retest)-r.at:null});
+  }
+  builds.timings=timings;
+  const live=scope(s,file);
   builds.exceptionCount=builds.exceptions.length;
-  builds.exceptions=builds.exceptions.slice(-8);
-  return {...status,branchChanged:status.mainBranch!==s.mainBranch,baseChanged:status.mainHead!==s.baseSha,
-    policy:s.deliveryPolicy,blocker:s.blocker??null,builds,closedDispatches:s.workHistory?.length??0,deferredGroups:s.deferredGroups??{},
+  for(const x of builds.exceptions) x.resolved=Boolean(x.ruling?.reason&&passedAt.get(x.ruling.retest)>x.at);
+  builds.unresolved=builds.exceptions.filter(x=>!x.resolved).length;
+  const acceptance=status('.',path.dirname(file)+'/',root,s);
+  return {...live,branchChanged:live.mainBranch!==s.mainBranch,baseChanged:live.mainHead!==s.baseSha,
+    acceptance,policy:s.deliveryPolicy,blocker:s.blocker??null,builds,closedDispatches:s.workHistory?.length??0,deferredGroups:s.deferredGroups??{},
     pendingNotes:notes(root,s.inFlight),lastDispatch:s.workHistory?.at(-1)??null};
 }

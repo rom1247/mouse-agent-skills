@@ -15,9 +15,9 @@
 
 默认 Pre-apply 已建树，读到 specCheckpoint 按 action 续接，不再 bind。首次实施时写入真实 mode 和策略，保留旧限制。preparingSpecs 仍在时先确认准备进程已结束，未通过对账不进入编码。首次派发前和停止时展示 deliveryBlockers、nextSteps 和上次 stopReason。只在受控更新时保存 observedAt 和现场交付状态。运行结束、保留交付和已合回分别报告。
 
-recover-delivery 时只读核对 facts、暂存树、父提交、四门禁和策略。禁止重写已暂存的报告、重新准备基线或创建第二次提交。无阻塞时在目标树重跑 `node S/native.mjs deliver NAME`，脚本在锁内验证 prepared 或 committed，主区已快进时只补终态。无法证明现场一致则保留，报告实际差异。恢复建议仅引用脚本 nextSteps，禁止建议直接 merge 或先在主区提交再直接重试。
+recover-delivery 时只读核对 facts、暂存树、父提交、四门禁和策略。禁止重写已暂存的报告、重新准备基线或创建第二次提交。无阻塞时登记树从主区重跑 `node S/finalize.mjs deliver RUN_ID`，无登记的旧树在目标树重跑 `node S/native.mjs deliver NAME`，脚本在锁内验证 prepared 或 committed，主区已快进时只补终态。无法证明现场一致则保留，报告实际差异。恢复建议仅引用脚本 nextSteps，禁止建议直接 merge 或先在主区提交再直接重试。
 
-ZCode 闲时在断点 hostSessionIds 记录已确认的本次宿主会话 ID。报告时用 `node S/native.mjs metrics NAME [SESSION_ID ...]`，只读本机任务索引、用量和工具统计。按事件时刻归入最近记录的 phase，阶段缺失时注明估算口径。仅返回聚合数据，未结束时最终墙钟可在结束后复查。未提供、无法核实、非闲时或宿主数据不兼容则标不可用，不推断账单。合回耗时仅在终态且有完成事件时列出。
+ZCode 闲时启动与续跑时，如宿主明确给出本次 ID，执行 `node S/native.mjs session NAME SESSION_ID`，校验通过后自动去重登记到 hostSessionIds。禁按时间或提示词猜测归属。缺 ID 或宿主数据不兼容时记录返回原因，可在结束后显式传入确认过的 ID 只读补查。报告时用 `node S/native.mjs metrics NAME [SESSION_ID ...]`，只读本机任务索引、用量和工具统计。按事件时刻归入最近记录的 phase，阶段缺失时注明估算口径。仅返回聚合数据，未结束时最终墙钟可在结束后复查。未提供、无法核实、非闲时或宿主数据不兼容则标不可用，不推断账单。合回耗时仅在终态且有完成事件时列出。报告标明 asOf 截止时间。modelMs 为累计请求耗时，longestMs 为最长请求。coding 限定派发期间的子代理，matchedReads 仅表示路径重合，repeatedLineChars 按路径、行号与相同文本估算，未定位字符及 Bash 涉及 Java 的输出单列。
 
 ## 文档断点交接
 
@@ -43,5 +43,26 @@ ZCode 闲时在断点 hostSessionIds 记录已确认的本次宿主会话 ID。�
 
 1. 预检 handoff 或 --no-merge 只留报告、树和 CODE_REVIEW_PASSED，记录 review 策略。delivery-checks 才可继续。核对用户范围、测试、审查、修复、挂起、当前文件及已确认豁免。未完成任务回实施阶段。
 2. 在最终内容上分别记录 gates.strict、gates.regression、gates.reviewA、gates.reviewB，值为各项通过时的 desktop digest，严禁填入未验证的新摘要。指纹变化须复验或按验证规则证明同等覆盖，记录依据。报告不参与摘要。逐门记录证据来源（命令和回执或审查结论、范围、时刻）与核验时摘要，切勿用当前 digest 批量补齐。regression 引用最后一次有效回执，报告和状态共用该来源。以 deliveryFiles 精确列出本次全部待交付文件含报告，禁止状态、本地配置及无关修改。
-3. 再取 facts，同时报告所有已发现阻塞。主区未提交与基线移动分开处理，禁止承诺清理或提交后一定能直接合回。核实解除后再清对应 blocker。只有 recordedStep 真实存在且 Git 现场吻合才写 prepared 或 committed。未列文件逐一核实，禁止直接把 unlisted 当白名单。无阻塞时从目标树根执行 `node S/native.mjs deliver NAME`。共享仓库锁、主分支及基线、干净主目录、范围、检查点、正常提交钩子、提交树和 ff-only 均通过后才报告成功。不自动 push、rebase、强制解锁或绕过脚本。delivery-busy 时等待现有交付结束后重新核查，遗留锁须先核实所有者。其他错误保留现场和明确原因。
-4. 返回 merged 后记录 finish 事件和终卡。先保存本地终态与运行记录，确认无遗留用户文件和容器挂载引用。仅对本次创建的原生临时树清理自身状态、临时配置，再用 git worktree remove 和 git branch -d。不得强删。不能确保安全就保留。SQLite 树保留审计记录。
+3. 再取 facts，同时报告所有已发现阻塞。主区未提交与基线移动分开处理，禁止承诺清理或提交后一定能直接合回。核实解除后再清对应 blocker。只有 recordedStep 真实存在且 Git 现场吻合才写 prepared 或 committed。未列文件逐一核实，禁止直接把 unlisted 当白名单。无阻塞时停止所有子代理和构建，退出待删除目录，登记树从主区执行 `node S/finalize.mjs deliver RUN_ID`。无登记的旧树从目标树根执行 `node S/native.mjs deliver NAME`。共享仓库锁、主分支及基线、干净主目录、范围、检查点、正常提交钩子、提交树和 ff-only 均通过后才报告成功。不自动 push、rebase、强制解锁或绕过脚本。delivery-busy 时等待现有交付结束后重新核查，遗留锁须先核实所有者。其他错误保留现场和明确原因。
+4. 登记树由 finalize 写 finish 和清理事件，按下文检查终态。无登记的旧树返回 merged 后记录 finish 事件和终卡，保留工作树。禁止通过手动删除绕过检查。SQLite 树保留审计记录。
+
+## 4.3 原生验证
+
+遵循 [Maven 行为验证](maven.md)。中断恢复时先核实无遗留构建，再用 environment NAME status 和 recover。暂停、退出前 cleanup。最终冷启动全量通过后完成 cold-check 再交付。facts 的 builds.timings 按回执汇总，启动、迁移和 Spring 耗时有重叠，禁止直接相加。
+
+## 4.4 原生工作树回收
+
+所有 finalize 命令从主工作区根目录执行。RUN_ID 取 pre-apply prepare、desktop 或 finalize create 返回的 runId。原生新树默认回收，要求保留时在 prepare、create 或首次 deliver 追加 `--keep-worktree`。暂停或禁止合回仍遵守原政策。只查状态不触发恢复。
+
+| 命令（前缀 `node S/finalize.mjs`） | 用途 |
+|---|---|
+| audit | 只读盘点登记运行与旧树。旧树 preview 是源数据统计，无删除授权 |
+| plan RUN_ID | 只读检查当前清理条件，不承诺执行时仍满足 |
+| deliver RUN_ID | 调用原交付门禁，核实快进后归档和回收 |
+| status RUN_ID | 查看 deliveryStatus、cleanupStatus、step 和 reason |
+| resume RUN_ID | 仅继续已合回任务的收尾，树已移除时只复核归档、分支和事件 |
+| report RUN_ID | 校验归档后读取任务、构建、耗时和门禁摘要 |
+
+MERGED 与 CLEANED 分开展示。HELD 保留树。PENDING 或上次异常中断的 RUNNING 先确认无写入再 resume。BLOCKED（执行退出码 2）按 reason 报告，解除阻塞后 resume，禁止重跑业务。恢复期间仓库交付锁若遗留，须先验证所有者，禁止强解锁。若断点在已核验快进之前，仍按 recover-delivery 处理。命令失败后先查 status 和 Git 实况。
+
+归档在 Git 公共目录 pipeline-runs/RUN_ID/archive 下，保存结构化摘要、事件、工作记录和文件哈希。原始日志、XML、自由文本和密钥不随归档保留。需要完整原文时在交付前明确 --keep-worktree。清理时要求可核实本地 Docker 挂载和分支引用日志，无关文件、未知构建产物、链接、子模块或无法核验时保留。不要设置常驻后台回收。原生脚本锁只约束协作进程，主代理须确认编辑器、其他进程和外部代理均已停止写入。

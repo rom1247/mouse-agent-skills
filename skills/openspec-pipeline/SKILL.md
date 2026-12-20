@@ -4,7 +4,7 @@ description: 使用 openspec-pipeline 跑完整流水线、在 Codex 普通会�
 license: MIT
 metadata:
   author: yyl
-  version: "4.1.0"
+  version: "4.4.0"
 ---
 
 # OpenSpec Pipeline
@@ -26,6 +26,10 @@ metadata:
 - 主代理持有断点并负责唯一的调度与交付。使用宿主提供的子代理工具，派发时明确 worktree 绝对路径、基线、任务编号、允许改动的文件、拍板依据、测试命令及回传证据。子代理先确认工作目录，禁止递归派发和自行提交。不要假设子代理继承了当前目录或完整对话。
 - 同一工作树同时只有一个写入者。停止写入后，审查 A、B 对同一版本独立只读审查，B 使用 [缺陷审查模板](references/bug-review-prompt.md)。有两个可用名额时并行，否则分两次串行派发。等待两份报告并复核 diff 后再启动修复。
 - 无法独立审查、写入权限不足或工作树不可用时，按现有阻塞协议保存可写的断点并报告。禁止把自审计作双审、提权或自动改走独立 CLI。恢复时先核查旧进程、inFlight、文件差异与回执，沿用既有轮次和交付策略。
+
+## 编码与验证
+
+原生 Maven 项目先读[验证协议](references/maven.md)。有 test-environment.json 时加载同级 test-environment 技能。对账后注册行为映射，编码时按阶段选择方法，交付前记录独立冷启动全量回执。
 
 ## 原生调度选择
 
@@ -91,7 +95,7 @@ metadata:
 
 ## Stage 1：收口 → 规格产物 → 上游对账（最多 2 轮修复）
 
-若预检返回 recover-delivery，按原生协议直接核验交付断点，不启动新构建或改写报告。若预检返回 apply，跳过 Stage 1 直接进入 2.1。review-spec 从下面第 2 步开始。有已核实的前次审查和明确的文档差异时按影响范围复核，否则完整对账。plan 只补缺，不重写已确认的探索和已有产物。
+若预检返回 verify-acceptance，先读 [公共验收与调度](references/context.md)，核实原清单、旧回执和缺项，再重跑预检。有交付断点时禁止改交付树或重建提交。若预检返回 recover-delivery，按原生协议直接核验交付断点，不启动新构建或改写报告。若预检返回 apply，跳过 Stage 1 直接进入 2.1。review-spec 从下面第 2 步开始。有已核实的前次审查和明确的文档差异时按影响范围复核，否则完整对账。plan 只补缺，不重写已确认的探索和已有产物。
 
 1. **收口与产物生成（主代理执行）**：
    - 调用 `openspec-ff-plan`（保留其未收敛退路守卫：讨论无明确拍板则连带停止，置 `ABORTED` 进 Stage 5 汇报）。
@@ -118,18 +122,18 @@ metadata:
 - **尚未建 worktree**：
   1. **创建唯一 worktree**：
      - **普通 Orca 宿主环境**（已确认当前宿主且 `orca status` 可达，非 ZCode）：执行 `orca worktree create --name <name> --activate --json` 创建托管 worktree；
-     - **ZCode 或非 Orca 环境**：执行 `git worktree add -b pipeline/<name> <worktree-path> <baseSha>` 创建独立 worktree。
+     - **ZCode 或非 Orca 环境**：从主区执行 `node S/finalize.mjs create NAME`，使用返回的 root 和 runId。在树内初始化断点时写入原样的 runId，bind 会自动读取。显式保留追加 --keep-worktree。已由 Pre-apply 建树时直接沿用，禁止重复创建。
   2. **同步未提交产物与本地配置**：核实分支为 pipeline/<name>，文档断点按交接协议单独绑定。其他情况将主工作区的 `openspec/changes/<name>/` 中已有产物和已核实的断点、`.worktreeinclude` 指定的非敏感配置同步进新 worktree，并把新 `worktreePath` / `worktreeBranch` 写回 `workflow-state.json`。
   3. **Worktree 构建适配**：若为 Java/Maven 项目且存在 git-commit-id-plugin 兼容性问题，后续在 worktree 内执行 Maven 时自动附带 `-Dmaven.gitcommitid.skip=true`。
   4. **Orca 接力**仅在普通 Claude + Orca 已有长探索上下文且可校验接收者，或明确指定接力时进行。先落盘并标记一次性交接，执行 `orca agent launch --agent claude --worktree name:<name> --prompt "执行 openspec-pipeline <name>，读取断点，已接力，沿用交付策略" --focus`。确认发出后停止本会话写入。独立启动或已接力默认本会话。明确未发出则本会话继续，发送状态未知先核查，不能双写。
 
 ### 2.1 一次派发，多个检查点
 
-先读 [调度与验收](references/context.md)。主代理按共享业务目标和文件合并相邻工作，保留稳定的 batches 映射。一次派发可包含多个批号。按 `begin → note（可多次）→ checkpoint` 执行。每次派发前结合上次实际耗时、重复访问和未完依赖重新判断能否合并。不要按任务数、设计档位、章节或闲时窗口切割。
+先读 [调度与验收](references/context.md)。主代理按共享业务目标和文件合并相邻工作，保留稳定的 batches 映射。一次派发可包含多个批号。主代理先按协议用 `criteria` 登记来源与公共条件，`schedule` 取得按关联性合并的建议，按 `begin → note（逐组）→ prove（按条件）→ checkpoint` 执行。子代理用 note 留证，子代理停止写入后主代理复核。begin 返回参考符号和行区间，优先定向读取。每次派发前结合上次实际耗时、重复访问和未完依赖重新判断能否合并。不要按任务数、设计档位、章节或闲时窗口切割。
 
 - 子代理在 worktreePath 内加载 openspec-apply-change，限定 changeName、授权任务组、规则、上下文增量和必要验证。完成一组即留证并继续下一组。涉及多个交付物的任务逐项核实后再勾选。不得扩展业务、删测或自行豁免。
 - 主代理复核本次 diff、验收映射和真实证据后确认检查点。环境自愈失败按任务记录 envBlockedTasks，仅推进无依赖工作。业务歧义保存 resumePhase、blocker 并 ABORTED。子代理异常先 reconcile，只有未验部分可重试一次，仍失败则 ABORTED。已用重试和修复轮次跨会话保留。
-- 全部非挂起项验收完成且没有 deferredGroups 后置 APPLIED。挂起和部分完成必须在报告中区分，禁止合回。仍有 deferredGroups 时留在 APPLYING，待恢复后补齐。缺少必需文档不能因测试通过而勾选。
+- 全部非挂起项验收完成且没有 deferredGroups，且 facts.acceptance.ready 为 true 后置 APPLIED。挂起和部分完成必须在报告中区分，禁止合回。仍有 deferredGroups 时留在 APPLYING，待恢复后补齐。缺少必需文档不能因测试通过而勾选。
 
 ## Stage 3：确定性回归门禁（适配存量红基线）
 
@@ -147,7 +151,7 @@ metadata:
    - 在 worktree 内检查未跟踪文件，仅对本次交付的新文件执行 `git add -N -- <路径...>`，使其进入 `git diff HEAD`。排除临时状态、本地配置和报告。
 2. **派发 2 个职责不重叠的只读审查员**（普通模式可并行，闲时前台依次 A、B，收齐二者结果再判定）：
    - **审查员 A（完整性 + 防越界）**：
-     - 加载 `openspec-verify-change`，核对任务/需求/场景/设计一致性（输出 C/W/S）；
+     - 加载 `openspec-verify-change`，独立对照原始前言、规格和规则检查公共条件是否漏列、每项证据是否满足业务语义，再核对任务/需求/场景/设计一致性（输出 C/W/S）；
      - 额外检查 `git diff HEAD --stat`，报告明显的 **scope creep**（改动了与本次 spec 无关的文件或行为）。
    - **审查员 B（Bug + 项目红线，跨工具自适应）**：
      - **Claude Code 环境**（检测到内置 `code-review` 技能可用）：调用内置 `code-review`（`medium` 级别，针对工作区 diff）。
@@ -168,7 +172,7 @@ metadata:
 
 ### 5.1 交付报告落盘（必执行，无论完成/暂停/中止）
 
-有有效目标树时先取 facts 实况。写入 `openspec/changes/<name>/pipeline-report.md`，以下内容按适用项简写，复用已有证据路径与汇总，避免复制任务表和日志。报告活动时间、派发与挂起、Maven 次数和累计耗时、未覆盖风险。对超出同类目标的部分，给出最大的可核实耗时来源和下次可合并的操作。
+有有效目标树时先取 facts 实况。写入 `openspec/changes/<name>/pipeline-report.md`，以下内容按适用项简写，复用已有证据路径与汇总，避免复制任务表和日志。报告公共条件编号与证据、派发合并或拆分理由、索引复用与未命中、活动时间、挂起、Maven 原始分类与复核结论、累计耗时、未覆盖风险。对超出同类目标的部分，给出最大的可核实耗时来源和下次可合并的操作。
 1. **执行概览（自包含）**：change 名 + 一句话需求说明、最终状态、Git/合回状态、轮次统计
 2. **规格产物与上游对账**：产物清单 + 判级 + `validate --strict` + 对账每轮计数与放行项
 3. **分批实施进度**：`x/N` 任务组 + 挂起清单（环境类 / 歧义类分列）
@@ -180,4 +184,4 @@ metadata:
 
 ### 5.2 安全合回主分支
 
-交付前写“待交付”，失败时重新读取 facts 和状态更新报告。交付成功由本地终态给出提交号，不改已交付的树。使用 [统一交付协议](references/zcode-desktop.md) 的 native.mjs deliver，禁止绕过门禁手工兜底。仅 CODE_REVIEW_PASSED 且无挂起、当前严格校验/回归/双审证据齐全才允许交付。保留交付前报告和本地终态。停止、阻塞和结束均展示详细卡。报告另附自动裁决依据、环境恢复、各阶段与工具耗时、可得的模型用量、中断恢复和残留风险，未知项标记不可用。
+交付前写“待交付”，失败时重新读取 facts 和状态更新报告。交付成功由本地终态给出提交号，不改已交付的树。登记树从主区执行 `node S/finalize.mjs deliver RUN_ID`，遵循[统一交付协议](references/zcode-desktop.md)，无 runId 的旧树保留原交付入口和工作树，禁止绕过门禁手工兜底。仅 CODE_REVIEW_PASSED 且无挂起、当前严格校验/回归/双审证据齐全才允许交付。保留交付前报告和本地终态。停止、阻塞和结束均展示详细卡。自动回收后从主区读取 status 和 report，分别展示合回与清理结果。报告另附自动裁决依据、环境恢复、各阶段与工具耗时、可得的模型用量、中断恢复和残留风险，未知项标记不可用。

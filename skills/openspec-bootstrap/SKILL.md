@@ -15,7 +15,7 @@ metadata:
 
 流程只有一份。技术栈的差异都在数据包里（`assets/stacks/`），不用为不同语言改流程；确定性操作交给脚本，agent 只负责判断和沟通。
 
-## 配合 Pipeline 4.1
+## 配合 Pipeline 4.1 和 4.2
 
 设计级别决定模板。实施复杂度决定哪些工作可在同一上下文连续推进，验证风险决定独立复验范围。默认按业务结果规划数字任务，逐场景关联验证，允许同一行为组内合并同阶段测试。保留测试先行、权限与事务等风险验证。走查模式给出步骤和预期。Java 项目仅在 Maven 构建时加入原生流水线入口提示。
 
@@ -95,7 +95,7 @@ node "S/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名
 
 ## 项目知识索引
 
-在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 4.0+ 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。
+在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 4.0+ 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。4.2 的初始化仅预热本树，已核实合回后由 Pipeline 按提交发布共享索引。
 
 ## 汇报格式
 

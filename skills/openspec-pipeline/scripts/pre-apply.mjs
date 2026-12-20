@@ -1,3 +1,4 @@
+import {createTree,regular,stat} from './runs.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -50,7 +51,7 @@ function publish(file,state) {
 }
 
 function prepare(name,flag) {
-  if(flag!==undefined&&flag!=='--in-place') refuse('usage');
+  if(flag!==undefined&&!['--in-place','--keep-worktree'].includes(flag)) refuse('usage');
   const check=inspect(name,'normal');
   const primary=fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9));
   const dir='openspec/changes/'+name+'/';
@@ -61,12 +62,12 @@ function prepare(name,flag) {
     return check;
   }
   if(primary!==fs.realpathSync('.')||check.phase!==null||check.action!=='prepare-worktree') refuse('checkpoint-conflict');
-  if(flag) return {...check,action:'prepare-in-place'};
+  if(flag==='--in-place') return {...check,action:'prepare-in-place'};
   if(check.overlap.length||git('ls-files','--others','--ignored','--exclude-standard','--',dir).trim()||!check.mainBranch||git('ls-files','--',file).trim()) refuse('primary-conflict');
   const target=path.join(primary+'-wt',name);
   const parent=path.dirname(target);
   if(fs.existsSync(target)||fs.existsSync(parent)&&fs.realpathSync(parent)!==parent) refuse('target-conflict');
-  git('worktree','add','-q','-b',check.branch,target,check.mainHead);
+  const {runId}=createTree(check,name,flag==='--keep-worktree');
   const root=fs.realpathSync(target);
   let dest=root;
   for(const part of dir.split('/').filter(Boolean)){
@@ -74,7 +75,7 @@ function prepare(name,flag) {
     if(fs.lstatSync(dest,{throwIfNoEntry:false})?.isSymbolicLink()) refuse('linked-artifact');
     if(!fs.existsSync(dest)) fs.mkdirSync(dest);
   }
-  publish(path.join(root,file),{changeName:name,phase:'INIT',preparingSpecs:true,
+  publish(path.join(root,file),{runId,changeName:name,phase:'INIT',preparingSpecs:true,
     mainBranch:check.mainBranch,baseSha:check.mainHead,worktreeBranch:check.branch,worktreePath:root,
     completedBatches:[],envBlockedTasks:[],waivers:[],reviewRounds:{artifacts:0,code:0},
     deliveryPolicy:'ff-only',updatedAt:Date.now()});
@@ -156,6 +157,8 @@ function main(op,name,arg,option,...extra) {
   Object.assign(state,{phase,pauseAfterSpec:pause,baseSha:current.baseSha,worktreePath:root,worktreeBranch:check.branch,
     mode:check.mode,requireDelivery:check.requireDelivery,deliveryPolicy:check.requireDelivery?'review':'ff-only',
     digest,updatedAt:Date.now(),preApplyReceipt:{...proof,reuse,changed,baseChanged}});
+  const owner=path.join(git('rev-parse','--absolute-git-dir').trim(),'native-owner');
+  if(stat(owner)) state.runId=regular(owner).toString();
   publish(file,state);
   // Only consume the untracked checkpoint we just transferred. Leave source documents intact.
   if (fs.readFileSync(source,'utf8')===raw) fs.unlinkSync(source);

@@ -1,3 +1,4 @@
+import {exclusive,owned,checkState,merging,merged,inventory,recordBuild,stat,regular} from './runs.mjs';
 import {deliveryCheck} from './delivery-check.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -7,8 +8,12 @@ import {inspect,fingerprint} from './desktop.mjs';
 import {git,refuse,Refusal,databasePath,hash} from './workspace.mjs';
 import {withDeliveryLock} from './delivery.mjs';
 import {work,checklist,scope,facts} from './work.mjs';
+import {prepare,prove,requireEvidence} from './acceptance.mjs';
+import {schedule} from './schedule.mjs';
+import {publish} from './context.mjs';
 import {metrics} from './metrics.mjs';
-import {maven} from './maven.mjs';
+import {impact,validateMap} from './behavior.mjs';
+import {cleanupEnvironment,environment,maven} from './maven.mjs';
 
 function save(file,value) {
   const tmp=file+'.'+randomUUID();
@@ -22,11 +27,23 @@ function deliver(s,dir,file) {
   const tasks=checklist(dir);
   const accepted=new Set(s.completedBatches.flatMap(id=>s.batches?.[id]??[]));
   if([...tasks].some(([id,checked])=>!checked||!accepted.has(id))) refuse('unverified');
+  requireEvidence(s,dir,path.dirname(databasePath()));
   const recovery=check.action==='recover-delivery';
   if(!s.mainBranch||!s.baseSha||s.inFlight||(!recovery&&check.action!=='delivery-checks')||check.root!==fs.realpathSync('.')||
      !s.digest||s.digest!==(recovery?s.deliveryCheckpoint.digest:check.digest)||s.envBlockedTasks?.length!==0||s.blocker||
      Object.keys(s.deferredGroups??{}).length||
      !['strict','regression','reviewA','reviewB'].every(k=>s.gates?.[k]===s.digest)) refuse('unverified');
+  const root=path.dirname(databasePath());
+  if(fs.existsSync('test-environment.json')||s.behaviors){
+    const proof=s.coldReceipt;
+    if(!/^maven-[a-f0-9-]{36}\.json$/.test(proof?.name)||proof.digest!==s.digest||
+       proof.map!==hash(JSON.stringify(s.behaviors??{}))) refuse('cold-regression-required');
+    const receipt=path.join(root,proof.name);
+    if(!fs.lstatSync(receipt,{throwIfNoEntry:false})?.isFile()||hash(fs.readFileSync(receipt))!==proof.hash)
+      refuse('cold-receipt-changed');
+    if(!recovery&&!maven('maven-check',[proof.name,'test'],s,dir).candidate) refuse('cold-regression-required');
+  }
+  cleanupEnvironment(root);
   if(!Array.isArray(files)||!files.length||!files.includes(dir+'pipeline-report.md')||
      files.some(f=>typeof f!=='string'||!f||/[:\\\0\r\n]/.test(f)||f.startsWith('/')||
        f.split('/').some(p=>!p||/^(\.{1,2}|\.git|workflow-state\.json|\.env.*|settings\.xml|maven\.config)$/i.test(p))||
@@ -85,17 +102,21 @@ function commitPrepared(s,main,file,tree) {
 function finish(s,main,file,commit) {
   const live=deliveryCheck(main,s);
   if(live.deliveryStatus!=='PENDING') refuse('main-changed');
+  merging(s,commit);
   if(!live.alreadyAdvanced) git('-C',main,'merge','--ff-only','--no-overwrite-ignore',commit);
   if(git('-C',main,'rev-parse','HEAD').trim()!==commit||
     git('-C',main,'branch','--show-current').trim()!==s.mainBranch) refuse('merge-mismatch');
   Object.assign(s,{phase:'COMPLETED',executionStatus:'FINISHED',mergedCommit:commit,deliveryStatus:'MERGED',deliveryBlockers:[],observedAt:Date.now()});
   s.deliveryCheckpoint.step='verified';
   save(file,s);
-  return {delivery:'merged',commit};
+  merged(s,file);
+  let index;
+  try { index=publish(s); } catch { index={warning:'index-rebuild-needed'}; }
+  return {delivery:'merged',commit,index};
 }
 
 function main(op,name,arg,...extra) {
-  const build=['maven-init','maven','maven-brief','maven-detail','maven-check'].includes(op);
+  const build=['verify-behavior','maven-init','maven','maven-brief','maven-detail','maven-check'].includes(op);
   const dispatch=['begin','note','checkpoint'].includes(op);
   if(process.env.PIPELINE_RUNNING||!/^[a-zA-Z0-9][\w-]*$/.test(name??'')||(!build&&!dispatch&&op!=='metrics'&&extra.length)) refuse('usage');
   const dir='openspec/changes/'+name+'/',file=dir+'workflow-state.json';
@@ -105,6 +126,58 @@ function main(op,name,arg,...extra) {
   const s=JSON.parse(raw.replace(/^\uFEFF/,''));
   if(s.changeName!==name||s.worktreeBranch!=='pipeline/'+name||git('branch','--show-current').trim()!==s.worktreeBranch)
     refuse('workspace-mismatch');
+  if(op==='environment'){
+    if(['prepare','recover'].includes(arg)&&['COMPLETED','ABORTED','SPEC_PAUSED'].includes(s.phase)) refuse('inactive-change');
+    return environment(arg);
+  }
+  if(op==='impact') return impact(s);
+  if(['behaviors','cold-check','criteria','prove','schedule','session','ruling'].includes(op)){
+    if(s.phase==='COMPLETED'||!arg||extra.length||fs.realpathSync(s.worktreePath)!==fs.realpathSync('.')) refuse('invalid-update');
+    const input=()=>JSON.parse((arg==='-'?fs.readFileSync(0,'utf8'):arg).replace(/^\uFEFF/,''));
+    let result;
+    if(op==='behaviors'){
+      if(s.inFlight||s.deliveryCheckpoint) refuse('frozen-map');
+      s.behaviors=validateMap(s,input());
+      result={registered:Object.keys(s.behaviors)};
+    }
+    if(op==='cold-check'){
+      if(s.inFlight||s.deliveryCheckpoint) refuse('invalid-phase');
+      const valid=maven('maven-check',[arg,'test'],s,dir);
+      if(!valid.candidate) refuse('cold-regression-required');
+      const raw=fs.readFileSync(valid.receipt);
+      const r=JSON.parse(raw);
+      const map=hash(JSON.stringify(s.behaviors??{}));
+      if(!r.full||r.environment?.mode!=='cold'||r.change!==name||r.base!==s.baseSha||
+        s.behaviors&&r.verification?.digest!==map) refuse('cold-regression-required');
+      s.coldReceipt={name:arg,digest:r.source,map,hash:hash(raw)};
+      result={verified:arg};
+    }
+    if(op==='criteria') result=prepare(s,dir,input());
+    if(op==='prove') result=prove(s,dir,path.dirname(db),input());
+    if(op==='schedule'){
+      if(s.inFlight) refuse('reconcile-first');
+      s.routing=input();
+      result={plans:schedule(s,s.routing)};
+    }
+    if(op==='session'){
+      const usage=metrics(s,[arg]);
+      if(usage.source==='unavailable') return usage;
+      s.hostSessionIds=[...new Set([...(s.hostSessionIds??[]),arg])];
+      result={registered:s.hostSessionIds.length};
+    }
+    if(op==='ruling'){
+      const {receipt,reason,retest}=input();
+      const builds=facts(s,file,path.dirname(db)).builds;
+      if(!builds.exceptions.some(x=>x.name===receipt)||typeof reason!=='string'||!reason.trim()||
+         !builds.passedReceipts.includes(retest)) refuse('invalid-ruling');
+      (s.buildRulings??={})[receipt]={reason,retest};
+      if(!facts(s,file,path.dirname(db)).builds.exceptions.find(x=>x.name===receipt)?.resolved) refuse('invalid-retest');
+      result={recorded:receipt};
+    }
+    if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
+    save(file,s);
+    return result;
+  }
   if(op==='metrics') return metrics(s,arg?[arg,...extra]:s.hostSessionIds??[]);
   if(op==='facts'&&arg===undefined) return facts(s,file,path.dirname(db));
   if(dispatch) return work(op,arg===undefined?[]:[arg,...extra],s,dir,path.dirname(db),()=>{
@@ -141,10 +214,15 @@ function main(op,name,arg,...extra) {
     const log=path.join(common,'pipeline-'+name+'.jsonl');
     if(op==='event') {
       if(!/^(start|batch|stage|decision|test|pause|resume|finish)$/.test(arg??'')) refuse('event-type');
+      if(['pause','finish'].includes(arg)) cleanupEnvironment(path.dirname(db));
       const record={at:now,kind:arg,mode:s.mode,phase:s.phase,status:s.executionStatus,accepted:completed.length,
-        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,version:'4.1.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
+        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,runId:s.runId,version:'4.4.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
       for(const k of ['elapsedMs','passed','failed','baseline','inputTokens','outputTokens','mavenMs','mavenRuns'])
         if(Number.isSafeInteger(s.metrics?.[k])&&s.metrics[k]>=0) record[k]=s.metrics[k];
+      if(s.runId&&arg==='finish'&&stat(log)&&regular(log).toString().split(/\r?\n/).filter(Boolean).some(line=>{
+        const e=JSON.parse(line);
+        return e.runId===s.runId&&e.kind==='finish';
+      })) return {log,...record,repeated:true};
       fs.appendFileSync(log,JSON.stringify(record)+'\n');
       return {log,...record};
     }
@@ -168,5 +246,21 @@ function main(op,name,arg,...extra) {
   });
   refuse('usage');
 }
-try { console.log(JSON.stringify(main(...process.argv.slice(2)))); }
+function guarded(op,name,...args){
+  if(!/^[a-zA-Z0-9][\w-]*$/.test(name??'')||['facts','metrics','card','impact','maven-detail','maven-check'].includes(op))
+    return main(op,name,...args);
+  const owner=path.join(path.dirname(databasePath()),'native-owner');
+  if(!stat(owner)) return main(op,name,...args);
+  return exclusive(regular(owner).toString(),r=>{
+    if(r.root!==fs.realpathSync('.')||name!==r.name) refuse('run-mismatch');
+    owned(r);
+    const file=path.join('openspec','changes',name,'workflow-state.json');
+    checkState(r,JSON.parse(regular(file).toString().replace(/^\uFEFF/,'')));
+    if(r.step!=='created'&&!(op==='event'&&args[0]==='finish')&&!(op==='environment'&&['status','cleanup'].includes(args[0]))) refuse('run-frozen');
+    const before=['maven','maven-init','maven-brief','verify-behavior'].includes(op)?inventory(r.root):null;
+    try{return main(op,name,...args);}
+    finally{if(before) recordBuild(r,before);}
+  });
+}
+try { console.log(JSON.stringify(guarded(...process.argv.slice(2)))); }
 catch(e) { console.log(JSON.stringify({error:e instanceof Refusal?e.message:'native-failed'}));process.exitCode=1; }

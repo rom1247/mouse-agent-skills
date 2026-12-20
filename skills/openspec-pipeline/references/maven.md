@@ -14,3 +14,17 @@ S 为 openspec-pipeline/scripts 绝对目录。与 maven-mirror-switch 2.0 并�
 在 NAME 后、超时和 Maven 参数前声明 `--intent=red|green|mutation|regression`，未声明为 unknown。红相可追加 `--expect=包名.类名#方法名@异常全名`（整项加引号）。仅预声明且单个断言失败与用例和异常精确匹配时标记 expected-red，仍须核对预期业务原因。编译错误、意外通过、变异验证和历史未知项分开报告。不要把非零退出一律算作红相。
 
 失败先看 diagnostic。仅证据不足时运行 `node S/native.mjs maven-detail NAME maven-UUID.json` 获取已保存诊断与审计字段。旧回执只回看同名本地日志。仍缺信息才定向读取原日志，检索为空时换证据源，不循环猜关键词。原日志可能敏感，禁止整段转发。facts 的 dispatches 是回执统计，不能替代源码、用例、环境和 XML 校验。maven-check 不传 intent、expect 或展示参数。
+
+4.2 使用 facts.builds 的 classifications、intents、outcomes 分开报告原始分类、测试意图和运行结果。history 和 unreadable 单列，maven-init 预检与命令拒绝不计作构建。exceptions 保留所有异常，不可统一解释为负对照。核实失败方法、原因和后续通过回执后由主代理执行 `node S/native.mjs ruling NAME -`，标准输入为 {"receipt":"原回执文件名","reason":"实际原因与复核依据","retest":"后续通过回执文件名"}。核对后续测试确实覆盖原失败点。unresolved 未结项必须解释，实际错误未解决不得放行。复验引用不重复计次。
+
+## 4.3 原生行为验证
+
+在任务对账后、begin 前将映射 JSON 通过标准输入交给 `node S/native.mjs behaviors NAME -`。双向核对规格、公共条件、测试方法与数据行。tasks 必须来自当前 batches。只登记确定的方法，未映射部分按原协议补证。
+
+```json
+{"create":{"tasks":["1.1"],"fixture":"mysql","risk":"ordinary","files":["src/main/java/p/App.java","src/test/java/p/AppIT.java"],"tests":[{"method":"p.AppIT#create","rows":2,"scenarios":["S1","S2"],"red":{"failures":1,"exception":"org.opentest4j.AssertionFailedError"}}]}}
+```
+
+运行 `node S/native.mjs verify-behavior NAME create green`。可选 red、green、refactor、mutation、regression。仅同夹具、无依赖且同阶段的 ordinary 行为可用逗号合跑。high 独立运行，migration 强制冷路径。red 只跑声明 red 的方法，保留 Maven 非零退出，逐方法核实异常与失败行数，再人工检查失败位置、输入和业务原因。scenarios 为声明，XML 行数不能证明每个参数的语义。禁止把编译错误、无匹配或部分失败当红相。mutation 另核实缺陷检出，恢复指纹后复验。合跑失败先缩小定位，再跑受影响集合。
+
+配置 test-environment.json 后，仅全部命中白名单的定向命令使用租约。最终在任务勾选、源码稳定后执行 `node S/native.mjs maven-brief NAME --intent=regression test`。该命令先清理任务实例。配置环境或注册映射时必须再运行 `node S/native.mjs cold-check NAME maven-UUID.json`。报告被覆盖或源码及映射改变后重新全量核验。保留双审和原有独立复验。
