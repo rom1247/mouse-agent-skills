@@ -9,7 +9,7 @@ import { databasePath, hash, refuse, Refusal } from './workspace.mjs';
 
 const defaults = {enabled:true, intervalMinutes:10, notifyOnStageChange:true,
   notifyOnBlocked:true, notifyOnCompleted:true, skipUnchanged:true, target:'auto'};
-const targets = ['auto','orca','claude','zcode','local'];
+const targets = ['auto','orca','claude','zcode','codex','local'];
 export function settings(value) {
   // Plans saved before v3.1 do not opt into background messages.
   if (value === undefined) return {...defaults,enabled:false};

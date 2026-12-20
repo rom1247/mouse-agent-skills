@@ -1,0 +1,85 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {DatabaseSync} from 'node:sqlite';
+import {git} from './workspace.mjs';
+
+function union(intervals){
+  let end=0,total=0;
+  for(const [a,b] of intervals.sort((x,y)=>x[0]-y[0])){
+    if(!a||!b||b<a) return null;
+    total+=Math.max(0,b-Math.max(a,end));
+    end=Math.max(end,b);
+  }
+  return total;
+}
+
+// Explicit host IDs only. Never search prompts or infer ownership by time.
+export function metrics(state,ids){
+  const missing={source:'unavailable'};
+  if(!ids.length||ids.some(id=>!/^sess_[a-f0-9-]{36}$/.test(id))) return missing;
+  let db,index;
+  try {
+    const home=path.join(os.homedir(),'.zcode');
+    const main=fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9));
+    db=new DatabaseSync(path.join(home,'cli/db/db.sqlite'),{readOnly:true});
+    index=new DatabaseSync(path.join(home,'v2/tasks-index.sqlite'),{readOnly:true});
+    const sessions=[],intervals=[],seen=new Set(),totals={requests:0,retries:0,input:0,cache:0,output:0,peak:0};
+    const events=path.join(git('rev-parse','--path-format=absolute','--git-common-dir').trim(),'pipeline-'+state.changeName+'.jsonl');
+    const history=fs.existsSync(events)?fs.readFileSync(events,'utf8').trim().split('\n').filter(Boolean).map(l=>JSON.parse(l)):[];
+    let queueMs=0;
+    for(const id of new Set(ids)){
+      const task=index.prepare('SELECT workspace_path,prompt,queued_at,started_at,ended_at FROM off_peak_tasks WHERE session_id=?').get(id);
+      if(!task||![main,fs.realpathSync('.')].includes(fs.realpathSync(task.workspace_path))||
+         !task.prompt.split(/\s+/).includes(state.changeName)||!task.started_at) return missing;
+      intervals.push([task.started_at,task.ended_at]);
+      queueMs+=task.started_at-task.queued_at;
+      for(const row of db.prepare('SELECT id,parent_id FROM session WHERE id=? OR parent_id=?').all(id,id)){
+        if(row.id===id&&row.parent_id) return missing;
+        if(seen.has(row.id)) continue;
+        seen.add(row.id);
+        const usage=db.prepare("SELECT count(*) requests,sum(retry_count) retries,sum(input_tokens) input,sum(cache_read_input_tokens) cache,sum(output_tokens) output,max(input_tokens) peak FROM model_usage WHERE session_id=? AND query_source!='session_title'").get(row.id);
+        if(!usage.requests||Object.values(usage).some(v=>!Number.isSafeInteger(v))) return missing;
+        const tools={lookups:0,empty:0,detail:0,javaReadChars:0,fullJava:0,partialJava:0};
+        for(const {data} of db.prepare("SELECT data FROM part WHERE session_id=? AND json_extract(data,'$.type')='tool'").iterate(row.id)){
+          const {tool,state:s}=JSON.parse(data);
+          const command=s.input?.command??s.input?.file_path??'';
+          const output=s.output??s.error??'';
+          if(tool==='Read'&&command.endsWith('.java')){
+            tools.javaReadChars+=Array.from(output).length;
+            tools[s.input.limit||s.input.offset?'partialJava':'fullJava']++;
+          }
+          if(['Read','Bash'].includes(tool)&&/maven-[\da-f-]+\.log|surefire-reports/.test(command)){
+            tools.lookups++;
+            if(!output||output==='(Bash completed with no output)') tools.empty++;
+          }
+          if(tool==='Bash'&&command.includes('maven-detail ')) tools.detail++;
+        }
+        sessions.push({id:row.id,role:row.parent_id?'child':'main',...usage,tools});
+        for(const key of Object.keys(totals)) totals[key]=key==='peak'?Math.max(totals.peak,usage.peak):totals[key]+usage[key];
+      }
+      if(!seen.has(id)) return missing;
+    }
+    const start=Math.min(...intervals.map(i=>i[0]));
+    const selected=history.filter(e=>e.base===state.baseSha&&intervals.some(([a,b])=>e.at>=a&&e.at<=(b??Date.now())));
+    const phases=Object.create(null);
+    for(const id of seen){
+      for(const row of db.prepare("SELECT started_at,input_tokens,cache_read_input_tokens,output_tokens FROM model_usage WHERE session_id=? AND query_source!='session_title'").iterate(id)){
+        const phase=selected.findLast(e=>e.at<=row.started_at)?.phase??'before-first-event';
+        const entry=phases[phase]??={requests:0,input:0,cache:0,output:0};
+        entry.requests++;
+        entry.input+=row.input_tokens;
+        entry.cache+=row.cache_read_input_tokens;
+        entry.output+=row.output_tokens;
+      }
+    }
+    const elapsed=phase=>{
+      const e=selected.find(e=>e.phase===phase);
+      return e?e.at-start:null;
+    };
+    return {source:'zcode-off-peak',phases,sessions,totals,uncached:totals.input-totals.cache,
+      cacheRate:totals.input?totals.cache/totals.input:null,queueMs,wallMs:union(intervals),
+      reviewMs:elapsed('CODE_REVIEW_PASSED'),deliveryMs:state.mergedCommit?elapsed('COMPLETED'):null};
+  }catch{return missing;}
+  finally{db?.close();index?.close();}
+}

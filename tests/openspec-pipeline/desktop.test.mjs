@@ -158,7 +158,14 @@ test('native idle delivery shares repository lock, verifies evidence and fast-fo
   f.state.gates.reviewA='old';f.save();
   assert.equal(deliver().error,'unverified');
   f.state.gates.reviewA=digest;f.save();
+  const hook=path.join(f.main,'.git/hooks/post-commit');
+  fs.writeFileSync(hook,'#!/bin/sh\ntouch "' + f.main.replaceAll('\\','/')+'/pending"\n',{mode:0o755});
+  assert.equal(deliver().error,'main-changed');
+  const commit=f.git('-C',f.work,'rev-parse','HEAD');
+  fs.unlinkSync(path.join(f.main,'pending'));
+  assert.equal(f.inspect('idle').action,'recover-delivery');
   assert.equal(deliver().delivery,'merged');
+  assert.equal(f.git('-C',f.main,'rev-parse','HEAD'),commit);
   assert.equal(f.git('-C',f.main,'rev-parse','HEAD'),f.git('-C',f.work,'rev-parse','HEAD'));
   assert.equal(f.inspect('idle').action,'done');
   assert.equal(f.git('-C',f.main,'ls-files','*workflow-state.json'),'');
@@ -371,8 +378,8 @@ else:
         p.write_text('<testsuite tests="1"/>')
         print(json.dumps(dict(exitCode=0,reason='ok',fingerprint='a'*64,lastSummary=[1,0,0,0])))
         sys.exit(0)
-    p.write_text('<testsuite/>')
-    print(json.dumps(dict(exitCode=1,reason='build')))
+    p.write_text('<testsuite><testcase classname="School" name="filter"><failure type="AssertionFailedError">expected: 1L but was: 3L&#10;password=hidden</failure></testcase></testsuite>')
+    print(json.dumps(dict(exitCode=1,reason='build',elapsedMs=15,lastSummary=[1,1,0,0])))
     sys.exit(1)
 `);
   const run=(op,...args)=>{
@@ -382,9 +389,18 @@ else:
   };
   assert.equal(run('maven','test')[1].error,'maven-preflight-required');
   assert.equal(run('maven-init','--skip-git')[0],0);
-  const [code,result]=run('maven','test','-Dtest=A');
+  const [code,brief]=run('maven-brief','--intent=red','--expect=School#filter@AssertionFailedError','test','-Dtest=A');
+  assert.equal(brief.classification,'expected-red');
+  assert.equal(brief.diagnostic.failures[0].actual,'3L');
+  assert.ok(!JSON.stringify(brief).includes('hidden'));
+  const result=JSON.parse(fs.readFileSync(path.join(f.git('-C',f.work,'rev-parse','--absolute-git-dir'),brief.receipt)));
+  result.receipt=brief.receipt;
+  const detail=run('maven-detail',brief.receipt)[1];
+  assert.equal(detail.diagnostic.failures[0].expected,'1L');
+  assert.equal(run('facts')[1].builds.classifications['expected-red'],1);
+  assert.equal(run('metrics','unrelated')[1].source,'unavailable');
   assert.equal(code,1);
-  assert.equal(JSON.parse(fs.readFileSync(result.receipt)).xml.length,1);
+  assert.equal(result.xml.length,1);
   assert.match(fs.readFileSync(result.output,'utf8'),/large build log/);
   const check=(r,args='-Dtest=A')=>run('maven-check',path.basename(r.receipt),'test',args)[1].candidate;
   assert.equal(check(result),false);
@@ -487,4 +503,92 @@ test('legacy 44-task plan can defer a partially checked group, run independent w
   assert.equal(run('checkpoint',digest()).remaining,28);
   assert.deepEqual(run('facts').deferredGroups,{});
   assert.deepEqual(f.inspect('idle').completedBatches,['B1','B2','B3','B5','B4']);
+});
+
+test('4.1 preflight lists all seven conflicts without touching either tree',t=>{
+  const f=fixture(t);
+  const dir=path.join(f.main,'openspec/changes/sample');
+  fs.mkdirSync(dir,{recursive:true});
+  for(const n of ['tasks','design','proposal','explore','spec','metadata']) fs.writeFileSync(path.join(dir,n+'.md'),'x');
+  fs.writeFileSync(path.join(f.main,'unrelated'),'other');
+  const status=()=>f.git('-C',f.main,'status','--porcelain','-uall');
+  const before=status(), check=f.inspect('idle');
+  assert.equal(check.deliveryStatus,'BLOCKED');
+  assert.deepEqual(check.deliveryBlockers.map(b=>b.count),[6,1]);
+  assert.equal(status(),before);
+  f.git('-C',f.main,'add','.');
+  f.create();
+  f.git('-C',f.main,'-c','user.name=test','-c','user.email=t@example.org','commit','-qm','docs');
+  assert.equal(f.inspect('idle').deliveryBlockers[0].code,'BASE_CHANGED');
+});
+
+test('4.1 default preparation seals isolated documents and resumes idle without copying',t=>{
+  const f=fixture(t);
+  const start=(...args)=>f.run(f.main,'pre-apply','prepare','sample',...args);
+  assert.equal(start('--in-place').root,fs.realpathSync(f.main));
+  const {root}=start();
+  assert.ok(root&&root!==f.main);
+  assert.equal(start().root,root);
+  assert.ok(start('--in-place').error);
+  const docs=reviewed(t);
+  fs.cpSync(docs.source,path.join(root,'openspec/changes/sample'),{recursive:true});
+  const run=(...args)=>f.run(root,'pre-apply',args[0],'sample',...args.slice(1));
+  const {digest}=run('snapshot');
+  assert.equal(run('seal',digest,'1').phase,'REVIEW_PASSED');
+  assert.equal(f.inspect('idle').action,'apply');
+  assert.equal(f.git('-C',f.main,'status','--porcelain'),'');
+  fs.appendFileSync(path.join(root,'openspec/changes/sample/tasks.md'),'changed');
+  assert.equal(f.inspect('idle').action,'revalidate');
+});
+
+test('4.1 isolated preparation never silently writes over primary drafts',t=>{
+  const f=fixture(t);
+  const dir=path.join(f.main,'openspec/changes/sample');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'tasks.md'),'draft');
+  assert.equal(f.run(f.main,'pre-apply','prepare','sample').error,'primary-conflict');
+  assert.equal(f.run(f.main,'pre-apply','prepare','sample','--in-place').action,'prepare-in-place');
+  assert.equal(f.git('-C',f.main,'branch','--list','pipeline/sample'),'');
+});
+
+test('4.1 old diagnostics use local logs only and never follow caller paths',t=>{
+  const f=fixture(t);
+  f.create();
+  const root=f.git('-C',f.work,'rev-parse','--absolute-git-dir');
+  const id='maven-11111111-1111-1111-1111-111111111111';
+  const detail=name=>f.run(f.work,'native','maven-detail','sample',name);
+  const log=path.join(root,id+'.log');
+  fs.writeFileSync(log,'[ERROR] D:/foo/Test.java:[42,3] missing symbol\r\npassword=hidden');
+  for(const reason of ['timeout','compile','build']){
+    fs.writeFileSync(path.join(root,id+'.json'),JSON.stringify({exitCode:1,elapsedMs:1,lastSummary:[1,1,0,0],reason,output:'untrusted',xml:[{}]}));
+    const d=detail(id+'.json').diagnostic;
+    assert.equal(d.source,'log');
+    assert.ok(!JSON.stringify(d).includes('hidden'));
+    if(reason==='compile') assert.deepEqual([d.file,d.line,d.column],['Test.java',42,3]);
+    if(reason==='timeout') assert.equal(d.outcome,'timeout');
+  }
+  assert.equal(detail('../'+id+'.json').error,'usage');
+  const {builds}=f.run(f.work,'native','facts','sample');
+  assert.equal(builds.outcomes['assertion-failure'],1);
+  assert.equal(builds.classifications.unknown,1);
+});
+
+test('4.1 diagnostic rejects DTD, stale hashes and mismatched summaries',async t=>{
+  const f=fixture(t);
+  const {createHash}=await import('node:crypto');
+  const file=path.join(f.work+'-test.xml'),output=path.join(f.main,'out.log');
+  fs.writeFileSync(output,'[ERROR] fallback');
+  const xml='<testsuite><testcase name="filter"><failure>expected: 1L\n but was: 3L</failure></testcase></testsuite>';
+  const run=(content,n=1,hash=createHash('sha256').update(content).digest('hex'))=>{
+    fs.writeFileSync(file,content);
+    const r=spawnSync(process.platform==='win32'?'python':'python3',['-I',path.join(scripts,'maven-diagnostic.py')],
+      {input:JSON.stringify({output,reason:'build',xml:[{file,hash}],lastSummary:[1,n,0,0]}),encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal(run(xml).source,'xml');
+  assert.equal(run('<!DOCTYPE testsuite>'+xml).source,'log');
+  assert.equal(run(xml,1,'wrong').source,'log');
+  assert.equal(run(xml,0).source,'log');
+  assert.equal(run('<broken>').source,'log');
 });

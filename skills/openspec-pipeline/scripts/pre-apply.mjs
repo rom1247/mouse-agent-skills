@@ -49,7 +49,40 @@ function publish(file,state) {
   finally { fs.unlinkSync(tmp); }
 }
 
+function prepare(name,flag) {
+  if(flag!==undefined&&flag!=='--in-place') refuse('usage');
+  const check=inspect(name,'normal');
+  const primary=fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9));
+  const dir='openspec/changes/'+name+'/';
+  const file=dir+'workflow-state.json';
+  if(check.root!==primary) {
+    if(flag||check.action!=='plan'||check.phase!=='INIT'||check.inFlight||
+       !JSON.parse(fs.readFileSync(path.join(check.root,file),'utf8')).preparingSpecs) refuse('checkpoint-conflict');
+    return check;
+  }
+  if(primary!==fs.realpathSync('.')||check.phase!==null||check.action!=='prepare-worktree') refuse('checkpoint-conflict');
+  if(flag) return {...check,action:'prepare-in-place'};
+  if(check.overlap.length||git('ls-files','--others','--ignored','--exclude-standard','--',dir).trim()||!check.mainBranch||git('ls-files','--',file).trim()) refuse('primary-conflict');
+  const target=path.join(primary+'-wt',name);
+  const parent=path.dirname(target);
+  if(fs.existsSync(target)||fs.existsSync(parent)&&fs.realpathSync(parent)!==parent) refuse('target-conflict');
+  git('worktree','add','-q','-b',check.branch,target,check.mainHead);
+  const root=fs.realpathSync(target);
+  let dest=root;
+  for(const part of dir.split('/').filter(Boolean)){
+    dest=path.join(dest,part);
+    if(fs.lstatSync(dest,{throwIfNoEntry:false})?.isSymbolicLink()) refuse('linked-artifact');
+    if(!fs.existsSync(dest)) fs.mkdirSync(dest);
+  }
+  publish(path.join(root,file),{changeName:name,phase:'INIT',preparingSpecs:true,
+    mainBranch:check.mainBranch,baseSha:check.mainHead,worktreeBranch:check.branch,worktreePath:root,
+    completedBatches:[],envBlockedTasks:[],waivers:[],reviewRounds:{artifacts:0,code:0},
+    deliveryPolicy:'ff-only',updatedAt:Date.now()});
+  return inspect(name,'normal');
+}
+
 function main(op,name,arg,option,...extra) {
+  if(op==='prepare'&&option===undefined) return prepare(name,arg);
   const binding=op==='bind';
   const pause=binding && (option==='--pause-after-spec' || extra[0]==='--pause-after-spec');
   if (option==='--pause-after-spec') option=undefined;
@@ -62,8 +95,11 @@ function main(op,name,arg,option,...extra) {
   if (root!==fs.realpathSync('.')) refuse('wrong-workspace');
   const dir='openspec/changes/'+name+'/';
   const file=dir+'workflow-state.json';
+  const isolated=!binding&&check.action==='plan'&&check.phase==='INIT';
+  const rawInit=isolated?fs.readFileSync(file,'utf8'):null;
+  if(isolated&&(!JSON.parse(rawInit).preparingSpecs||check.inFlight)) refuse('checkpoint-conflict');
   const primary=binding ? check.primary : root;
-  if (binding ? check.action!=='bind-pre-apply' : check.action!=='prepare-worktree' || check.phase!==null)
+  if (binding ? check.action!=='bind-pre-apply' : !isolated&&(check.action!=='prepare-worktree' || check.phase!==null))
     refuse('checkpoint-conflict');
   if (!branch(primary) || git('-C',primary,'ls-files','--',file).trim()) refuse('invalid-primary');
   const current=snapshot(root,dir);
@@ -73,6 +109,23 @@ function main(op,name,arg,option,...extra) {
     strict(name);
     if (snapshot(root,dir).digest!==current.digest) refuse('review-outdated');
     if (op==='snapshot') return {digest:current.digest};
+    if(isolated){
+      const state=JSON.parse(rawInit);
+      const dirty=git('status','--porcelain','--no-renames','-uall','-z').split('\0').filter(Boolean);
+      if(dirty.some(line=>line.slice(3)!==file&&(!line.slice(3).startsWith(dir)||!Object.hasOwn(current.files,line.slice(3))))||
+        state.baseSha!==current.baseSha||check.deliveryBlockers.some(b=>['BASE_CHANGED','BRANCH_CHANGED','MAIN_OVERLAP'].includes(b.code)))
+        refuse('workspace-changed');
+      delete state.preparingSpecs;
+      Object.assign(state,{phase:'REVIEW_PASSED',digest:fingerprint(root,dir),updatedAt:Date.now(),
+        specCheckpoint:{...current,strict:true},reviewRounds:{artifacts:Number(option),code:0}});
+      const tmp=file+'.'+randomUUID();
+      fs.writeFileSync(tmp,JSON.stringify(state,null,2)+'\n',{flag:'wx'});
+      try {
+        if(fs.readFileSync(file,'utf8')!==rawInit||snapshot(root,dir).digest!==arg) refuse('review-outdated');
+        fs.renameSync(tmp,file);
+      } finally { if(fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+      return {phase:state.phase,digest:state.digest,root};
+    }
     publish(file,{changeName:name,mainBranch:branch(root),baseSha:current.baseSha,
       phase:'REVIEW_PASSED',completedBatches:[],envBlockedTasks:[],waivers:[],
       reviewRounds:{artifacts:Number(option),code:0},updatedAt:Date.now(),

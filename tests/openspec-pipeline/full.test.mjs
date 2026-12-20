@@ -43,6 +43,13 @@ function fixture(t,behavior='ok') {
       fs.writeFileSync(log+'.once','1');
       send({status:429,retryAfterMs:90000});process.exit(1);
     }
+    if(mode==='codex') {
+      const args=process.argv.slice(2);
+      const sandbox=['plan','1.1'].includes(id)?'workspace-write':'read-only';
+      if(args[0]!=='exec'||!args.includes('--json')||args.at(-1)!=='-'||
+         args[args.indexOf('--sandbox')+1]!==sandbox||!args.includes('--no-subagents')||
+         !fs.readFileSync(0,'utf8').includes('openspec/changes/sample/')) throw Error('bad codex invocation');
+    }
     let result='EDITED';
     if (id==='plan') {
       fs.mkdirSync(dir+'specs/total',{recursive:true});
@@ -62,14 +69,19 @@ function fixture(t,behavior='ok') {
       if (mode==='zcode') {
         if (!process.argv.includes('ApplyPatch') || !process.argv.includes('Edit') || !process.argv.includes('Write'))
           throw Error('review must disable editing');
-      } else if (!process.argv.includes('Read')) throw Error('review needs Read only');
+      } else if (mode!=='codex' && !process.argv.includes('Read')) throw Error('review needs Read only');
       const issue=id==='reviewB' && (mode==='limit' || (mode==='fix' && !fs.readFileSync('total.js','utf8').includes('fixed')));
       result=JSON.stringify({verdict:issue?'block':'pass',findings:issue?['total.js:1 missing empty case']:[],evidence:'checked total.js'});
       if (id==='reviewA' && mode==='write') fs.writeFileSync('total.js','tampered');
       if (id==='reviewA' && mode==='bad') result='LGTM';
       if (id==='reviewB' && mode==='dirty') fs.writeFileSync(${JSON.stringify(path.join(main,'user.txt'))},'untouched');
     }
-    if (mode==='zcode') send({type:'result',response:result,projection:{status:'idle'},eventCount:1,usage:{inputTokens:1}});
+    if (mode==='codex') {
+      send({type:'thread.started',thread_id:'test'});
+      send({type:'turn.started'});
+      send({type:'item.completed',item:{type:'agent_message',text:result}});
+      send({type:'turn.completed',usage:{input_tokens:9,cached_input_tokens:3,output_tokens:2}});
+    } else if (mode==='zcode') send({type:'result',response:result,projection:{status:'idle'},eventCount:1,usage:{inputTokens:1}});
     else send({type:'result',subtype:'success',is_error:false,result,model:'local-test',usage:{input_tokens:1,output_tokens:2}});`);
   const check=script('test',`
     if (mode==='interrupted' && id==='1.1' && !fs.existsSync(log+'.stopped')) {
@@ -133,6 +145,43 @@ test('only declared baseline failures may remain after regression',t=>{
   f.plan.pipeline.regression.baselineFailed=['old'];
   assert.equal(f.run('launch').delivery,'merged');
   assert.deepEqual(f.run('report').attempts.find(a=>a.task==='regression').baseline,['old']);
+});
+
+test('Codex plan compilation respects explicit and unambiguous host selection without launch',t=>{
+  const f=fixture(t);
+  const input=path.join(f.base,'manifest.json');
+  const {change,tasks,pipeline:{specFiles,regression},executor:{command}}=f.plan;
+  fs.writeFileSync(input,JSON.stringify({change,tasks,specFiles,regression,executor:{kind:'codex',command}}));
+  function compile(engine,env,output) {
+    const r=spawnSync(process.execPath,[path.join(scripts,'plan.mjs'),engine,input,path.join(f.base,output),'--no-merge'],
+      {cwd:f.main,env:{...process.env,CLAUDECODE:'',CODEX_THREAD_ID:'test',...env},encoding:'utf8'});
+    return JSON.parse(r.stdout);
+  }
+  assert.equal(compile('codex',{},'explicit').launched,false);
+  fs.writeFileSync(input,JSON.stringify({change,tasks,specFiles,regression}));
+  assert.equal(compile('auto',{CLAUDECODE:'1'},'conflict').error,'engine-required');
+  const bin=path.join(f.base,'bin');
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin,'codex.exe'),'');
+  const env={PATH:bin+path.delimiter+process.env.PATH};
+  const out=compile('auto',env,'auto');
+  assert.equal(out.kind,'codex',JSON.stringify(out));
+  assert.equal(out.delivery,'review');
+  assert.equal(out.launched,false);
+});
+
+test('Codex exec streams receipts and runs isolated read-only reviews',t=>{
+  const f=fixture(t,'codex');
+  f.plan.executor.kind='codex';
+  f.plan.progress={target:'codex'};
+  f.plan.pipeline.delivery='review';
+  const out=f.run('launch');
+  assert.equal(out.stage,'complete',JSON.stringify(out));
+  const reviews=f.run('report').attempts.filter(a=>a.task.startsWith('review'));
+  assert.equal(reviews.length,2);
+  assert.equal(reviews[0].tokens.cacheRead,3);
+  assert.equal(reviews[0].tokens.input,9);
+  assert.equal(f.git('rev-parse',f.plan.branch),f.plan.baseSha);
 });
 
 test('ZCode native stream runs both read-only reviewers and stops before commit in review mode',t=>{

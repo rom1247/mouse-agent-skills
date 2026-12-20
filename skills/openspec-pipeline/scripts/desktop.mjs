@@ -1,3 +1,4 @@
+import {deliveryCheck} from './delivery-check.mjs';
 // Read-only preflight for a native ZCode session. Never dispatch an agent or a CLI.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -71,6 +72,7 @@ export function inspect(change, mode, flag, ...extra) {
   const policy = state || pending;
   const handoff = flag === '--no-merge' || (flag !== '--deliver' &&
     (policy?.requireDelivery === true || policy?.delivery?.authorized === false || policy?.deliveryPolicy === 'review'));
+  const delivery=deliveryCheck(primary,policy??{changeName:change},handoff);
   if (pending && Object.hasOwn(pending,'preApply')) {
     if (pending.preApply?.version !== 1 || pending.phase !== 'REVIEW_PASSED' ||
         pending.completedBatches.length || pending.inFlight || pending.worktreePath ||
@@ -78,13 +80,13 @@ export function inspect(change, mode, flag, ...extra) {
         typeof pending.preApply.files!=='object' || Array.isArray(pending.preApply.files) ||
         ![0,1,2].includes(pending.reviewRounds?.artifacts)) refuse('invalid-pre-apply');
     if (root === primary && git(root,'branch','--list',branch)) refuse('missing-worktree');
-    return {mode,root,primary,branch,phase:pending.phase,preApply:true,
+    return {...delivery,mode,root,primary,branch,phase:pending.phase,preApply:true,
       action:root === primary ? 'prepare-worktree' : 'bind-pre-apply',
       requireDelivery:handoff,
       completedBatches:[],inFlight:null};
   }
   if (state && Object.hasOwn(state,'preApply')) refuse('unbound-pre-apply');
-  const result = {mode,root,branch,review:mode === 'idle' ? 'serial-foreground' : 'parallel-if-available',
+  const result = {...delivery,mode,root,branch,review:mode === 'idle' ? 'serial-foreground' : 'parallel-if-available',
     phase:state?.phase ?? null,requireDelivery:handoff,completedBatches:state?.completedBatches ?? [],
     inFlight:state?.inFlight ?? null};
   if (root === primary) {
@@ -99,7 +101,13 @@ export function inspect(change, mode, flag, ...extra) {
       fs.realpathSync(state.worktreePath) !== root ||
       git(root,'branch','--show-current') !== branch) refuse('workspace-mismatch');
   if (state.phase === 'COMPLETED') return {...result,action:'done'};
-  if (git(root,'rev-parse','HEAD') !== state.baseSha) refuse('head-changed');
+  const head=git(root,'rev-parse','HEAD');
+  const cp=state.deliveryCheckpoint;
+  if(state.phase==='CODE_REVIEW_PASSED'&&['prepared','committed'].includes(cp?.step)){
+    if(head!==(cp.step==='prepared'?state.baseSha:cp.commit)) refuse('head-changed');
+    return {...result,action:handoff?'handoff':'recover-delivery',recordedStep:cp.step};
+  }
+  if (head !== state.baseSha) refuse('head-changed');
   const digest = fingerprint(root,dir);
   let action = actions[state.phase];
   if (handoff && action === 'delivery-checks') action = 'handoff';

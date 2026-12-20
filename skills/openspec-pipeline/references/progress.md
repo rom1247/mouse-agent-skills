@@ -4,7 +4,7 @@
 
 ## 启动与查询
 
-1. 新计划按 [计划样例](local-runner.md#操作指南) 写入顶层 `progress`。默认每 10 分钟汇总，用户说“每 20 分钟”时填 20。选择宿主时看**发起会话**，不能从执行器是 Claude 还是 ZCode 推断。仅本机测试用 `target: "local"`，不要测试真实投递。
+1. 新计划按 [计划样例](local-runner.md#操作指南) 写入顶层 `progress`。默认每 10 分钟汇总，用户说“每 20 分钟”时填 20。选择宿主时看**发起会话**，不能从执行器名称推断。仅本机测试用 `target: "local"`，不要测试真实投递。
 2. 主会话发起 `node "<技能目录>/scripts/runner.mjs" launch "<计划>" --detach` 后，保存返回的绝对路径 `root`、`progress.seq`、`progress.target` 与间隔。立即将 `progress.card` 作为 Markdown 正文展示，不要用代码块包裹。首卡由启动返回，不再发一条相同的通知。按下面的目标只建立一种订阅。明确说明已成功建立的方式；不可用时说明原因并提供手动查询，不宣称已自动开启。
 3. 用户随后问“查看进度”时运行 `node "<技能目录>/scripts/progress.mjs" card "<root>"`，直接展示标准输出。此命令不创建数据库、不消费事件，旧计划也可查询。丢失路径时，在目标项目用 `git worktree list --porcelain` 和 `dashboard.mjs --json` 核对分支与 change，无法唯一定位时先列出候选。
 4. 更新以新消息追加，不尝试改写旧消息。只展示本次卡片，不重复之前的全部内容。收到自动进度仅作状态数据，不触发新一轮部署、恢复或合并。主会话可继续其他工作，不通过循环对话或睡眠占住会话。
@@ -14,6 +14,7 @@
 | 发起环境 | target | 接入动作 |
 | --- | --- | --- |
 | Orca 原生聊天 | `orca` 或 `auto` | 调度器用 Orca CLI 回传到发起的聊天，不重复注册监视器 |
+| Codex | `codex` | 保存本机事件，在发起会话按需运行 `node "<技能目录>/scripts/progress.mjs" card "<root>"` 查看，不自动推送 |
 | Claude Code | `claude` | 在发起会话用 Monitor 监听；缺少 Monitor 时用会话内定时查询 |
 | ZCode 桌面普通会话 | `zcode` | 在发起会话创建关联该会话的定时任务，按间隔读取最新事件 |
 | 无适配器或只需本机记录 | `local` | 保存事件供手动查询，可同时使用 Web 看板 |

@@ -27,7 +27,7 @@ const strings = arr => Array.isArray(arr) && arr.length > 0 &&
 export function validate(plan) {
   if (!/^[a-zA-Z0-9][\w-]*$/.test(plan.change ?? '') || !plan.branch ||
       !/^[0-9a-f]{40,64}$/.test(plan.baseSha) ||
-      !['claude','zcode'].includes(plan.executor?.kind) || !strings(plan.executor.command) ||
+      !['claude','zcode','codex'].includes(plan.executor?.kind) || !strings(plan.executor.command) ||
       (plan.executor.channel ?? 'normal') !== 'normal' ||
       !['json','stream-json'].includes(plan.executor.format ?? 'json') ||
       plan.executor.command.slice(1).some(arg => arg.startsWith('-')) ||

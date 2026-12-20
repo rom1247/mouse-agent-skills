@@ -1,4 +1,4 @@
 interface:
   display_name: "OpenSpec 实施前准备"
-  short_description: "生成并校验 OpenSpec 变更文档，完成对账修复后停在实施前"
+  short_description: "默认在隔离工作树准备规格并完成对账，--in-place 原地准备"
   default_prompt: "用 $openspec-pre-apply 整理当前变更的文档并对账，先不写代码。"

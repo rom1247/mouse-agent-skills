@@ -6,11 +6,11 @@
 
 ## 手动选择入口
 
-原生是默认值。仅用户明确手动选择 `$openspec-pipeline NAME --runner claude`、`--runner zcode` 或 `--runner auto` 才走本页。auto 只在明确独立模式后根据已选执行器或可信当前宿主选定，不能唯一定位时停止。用户只要求准备实验时输出计划和启动命令，绝不提前 launch。闲时、只读查询、限流降级均不能触发。
+原生是默认值。仅用户明确手动选择 `$openspec-pipeline NAME --runner claude`、`--runner codex`、`--runner zcode` 或 `--runner auto` 才走本页。auto 只在明确独立模式后根据已选执行器或可信当前宿主选定，不能唯一定位时停止。用户只要求准备实验时输出计划和启动命令，绝不提前 launch。闲时、只读查询、限流降级均不能触发。
 
 1. 主代理根据 explore、项目规则及[自主决策](autonomy.md)核准需求和前置依赖。用[上下文索引](context.md)查目标文件与测试风格。自动准备树外 UTF-8 manifest，字段为 change、tasks、specFiles、regression，可选 timeoutMs、executor、progress、delivery。沿用下方完整计划的同名值，把 pipeline 内的字段提到顶层，省略 mainBranch、baseSha、branch。任务范围及预期用例不可推断时停止，不得填通配授权或虚构测试。
 2. 自动选用已核验的外部测试适配器。单模块 Maven Surefire 可用 `["python","-I","<技能绝对目录>/scripts/maven-receipt.py","SampleTest"]`，expect 为全限定类名#方法名，多个类逐个传参。要求 Python 3.9+、可执行 mvn、默认 target/surefire-reports 和支持 surefire.reportNameSuffix。以唯一文件名筛选本次 XML，跳过、空结果和构建失败不能冒充成功。不覆盖 Failsafe、多模块或定制报告路径。其他项目按下方 nonce 协议在仓库外生成并用正反例核验专用适配器。
-3. 在主仓库根执行 `node S/plan.mjs claude|zcode|auto MANIFEST OUTPUT [--no-merge]`，S 是 scripts 绝对目录。输出新计划到项目外，默认本地卡片和 ff-only，不会启动 CLI。核对 JSON、实际命令和基线后，用户明确要求运行才用下文 launch。review 及 --no-merge 禁提交。执行前不改旧计划，启动后不自动切换执行器。共享仓库交付锁冲突时保留断点，核查后恢复。
+3. 在主仓库根执行 `node S/plan.mjs codex|claude|zcode|auto MANIFEST OUTPUT [--no-merge]`，S 是 scripts 绝对目录。输出新计划到项目外，默认本地卡片和 ff-only，不会启动 CLI。核对 JSON、实际命令和基线后，用户明确要求运行才用下文 launch。review 及 --no-merge 禁提交。执行前不改旧计划，启动后不自动切换执行器。共享仓库交付锁冲突时保留断点，核查后恢复。
 
 ## 范围与选择
 
@@ -46,6 +46,8 @@
 | 前台执行器与独立测试命令 | 参数、工作目录、异常、限流、任务和新鲜测试证据 | 真实登录、权限策略、模型效果、业务环境 |
 | report | 分项计数、缺失值、增量游标与去重 | 账单、历史会话累计、实际节省比例 |
 
+Windows 上使用 Codex CLI 0.179.0 和本地模拟响应验证了 CLI 参数、stdin、启动警告、JSONL 消息和用量解析。完整流水线测试使用模拟执行器，未验证真实模型的编辑质量。
+
 在 Windows 的独立 worktree 中，Claude Code 2.1.351 和 ZCode CLI 0.18.4 分别用 `json`、`stream-json` 完成过相同的小任务。每次都从 7 个用例中 4 个失败的状态开始，由 CLI 直接编辑已有文件并勾选任务，再由调度器独立验证 7 个用例。四次均一次通过。流式报告还记录了 Read、Edit。该结果只覆盖这些版本和当时的本机配置。权限拒绝、异常退出、限流和恢复以模拟测试为准。
 
 后续按同一提交、模型、普通通道和验收覆盖做配对试验，比较每项验收的用量、耗时、重试、人工介入及漏测。先验证无重复写入、无误放行与可恢复性，再评估成本。
@@ -54,7 +56,7 @@
 
 ### 1. 先确认隔离与授权
 
-需要 Git、Node.js 22.20+ 和已配置的 Claude Code 或 ZCode CLI。完整模式还需要 OpenSpec CLI，Windows 使用 PATH 对应的 npm 安装目录。先确认 `git status --short`、`git branch --show-current`、`git rev-parse HEAD` 与授权范围。不要向调度器提供不可信计划或可被执行器篡改的测试适配器。确保没有其他代理、手工测试或共享测试环境的并发使用者。
+需要 Git、Node.js 22.20+ 和已配置的 Codex、Claude Code 或 ZCode CLI。完整模式还需要 OpenSpec CLI，Windows 使用 PATH 对应的 npm 安装目录。先确认 `git status --short`、`git branch --show-current`、`git rev-parse HEAD` 与授权范围。不要向调度器提供不可信计划或可被执行器篡改的测试适配器。确保没有其他代理、手工测试或共享测试环境的并发使用者。
 
 - 从主仓库根目录用 `launch` 启动完整模式。基线提交须含已拍板的 `openspec/changes/<name>/explore.md`。缺少拍板时先在主会话收口，未获提交授权时停止并说明。已有规格可随基线提交。自动在主仓库同级创建 `<仓库名>-pipeline-<name>`，使用 `pipeline/<name>` 分支，绝不覆盖已有目录。仅带入 Git 基线，不复制本地密钥或未提交文件。
 - 已有隔离 worktree 使用 `start`，完整模式要求干净的起点。旧计划仍允许已核查的初始修改。`status`、`resume`、`pause`、`takeover`、`report` 都在对应的 **linked worktree 根目录** 执行。主会话可从任意仓库根目录查询看板。
@@ -105,8 +107,11 @@
 - `tasks` 按数组顺序执行。每个编号必须唯一，对应 `openspec/changes/<change>/tasks.md` 中一条未勾选任务，例如 `- [ ] 1.1 计算总和`。已有已完成任务应从新计划中排除。文件按精确相对路径授权，使用正斜杠，不支持通配符。除这些文件外只允许把当前任务改为 `[x]`。测试产物应在忽略目录或工作区外。
 - `executor.command` 是可执行文件或解释器与脚本组成的参数数组。只传入口，不追加 CLI 选项。计划启动后不能换引擎或改协议。命令中不要包含密码、令牌或会话标识。
 - Windows 上 `["claude"]` 从 PATH 查找原生程序或 npm 安装目录下的原生程序。`["zcode"]` 使用当前用户本地应用数据目录下的独立 ZCode CLI。自定义安装可明确指定 Claude 原生程序，或用 `["node","<已核对的 zcode.cjs>"]`。不执行 PowerShell、批处理启动脚本或 ZCode 桌面程序。其他系统按配置的 CLI 入口运行。
-- 两个执行器都以普通前台方式工作，禁用 Agent、Task、Bash 和 Skill。Claude 旧计划仅 Read、Edit，完整计划的写入阶段增加 Write，审查只给 Read。ZCode 使用 guarded，关闭自动后台派发和动态工作流，审查禁用 Edit、Write、ApplyPatch。所有审查都复核文件指纹。测试命令由调度器运行。没有自动提权或按模型回答代写文件的步骤。子进程不继承 Orca 控制变量，其他环境和客户端自身的配置仍可能生效。
-- `executor.format` 默认 `json`，也可设为 `stream-json`。例如 `{"kind":"zcode","command":["zcode"],"format":"stream-json"}`。普通模式只接受单个 JSON 对象。流式模式按行读取事件，要求最后一条为唯一的 `type=result`。单对象或单行限制约一百万字符。报告的 `tools` 只记录观察到的文件工具名，不代表调用已成功。普通模式无工具事件时该数组为空。
+- Claude Code 和 ZCode 都以普通前台方式工作，禁用 Agent、Task、Bash 和 Skill。Claude 旧计划仅 Read、Edit，完整计划的写入阶段增加 Write，审查只给 Read。ZCode 使用 guarded，关闭自动后台派发和动态工作流，审查禁用 Edit、Write、ApplyPatch。所有审查都复核文件指纹。测试命令由调度器运行。没有自动提权或按模型回答代写文件的步骤。子进程不继承 Orca 控制变量，其他环境和客户端自身的配置仍可能生效。
+- Codex 计划用 `{"kind":"codex","command":["codex"]}`。Windows 从 PATH 定位 codex.exe 或 npm 的 @openai/codex/bin/codex.js。auto 优先使用清单里的执行器，否则按 CODEX_THREAD_ID 或 CLAUDECODE 选择，两者同时存在或都缺失时须显式指定。
+- Codex 每步用 `codex exec --json --ephemeral`，从 stdin 读取任务。关闭子代理和 Apps，审批策略为 never，写入使用 workspace-write，审查使用 read-only。仅允许本地只读查询和授权补丁。沙箱无法限制到单个文件，仍要核对变更范围。只在可信工作区和已检查的客户端配置下运行，检查 MCP、钩子及权限，禁止绕过沙箱。
+- Codex 固定使用 JSONL。只接受单轮 turn.started 到 turn.completed 的最后一条 agent_message。编辑必须回复 EDITED，审查必须提供约定的 JSON。异常、拒绝、缺失终帧或非零退出均暂停。保留末帧 input_tokens、cached_input_tokens、cache_write_input_tokens、output_tokens，缺失项标记未知，缓存读取包含在输入中。
+- Claude Code 和 ZCode 的 `executor.format` 默认 `json`，也可设为 `stream-json`。例如 `{"kind":"zcode","command":["zcode"],"format":"stream-json"}`。普通模式只接受单个 JSON 对象。流式模式按行读取事件，要求最后一条为唯一的 `type=result`。单对象或单行限制约一百万字符。报告的 `tools` 只记录观察到的文件工具名，不代表调用已成功。普通模式无工具事件时该数组为空。
   - Claude 需要 `type=result`、`subtype=success`、`is_error=false`。ZCode 原生回执需要非空 `response`、正整数 `eventCount` 和 `projection.status=idle`。普通 JSON 兼容旧包装器的 `{"success":true}`。只有退出码为零且没有错误、拒绝、取消或明确的 BLOCKED 回复才进入文件和测试验收。
   - 只统计末条回执的 `usage`，不累加中间事件或会话投影。Claude 读取 `input_tokens`、`output_tokens`、`cache_read_input_tokens`、`cache_creation_input_tokens`。ZCode 对应 `inputTokens`、`outputTokens`、`cacheReadTokens`、`cacheWriteTokens`。各项保留客户端原值，输入可能已包含缓存，不把四项相加推断总量或费用。
   - 完整计划按[额度恢复](recovery.md)等待，支持结构化 retryAfterMs 和可识别的明确重置时刻。旧计划仍限 60 秒且首次执行加等待必须在 timeoutMs 内。每条前台命令独立限时。只有标准错误给出限流提示时暂停核查，不据此自动重试。

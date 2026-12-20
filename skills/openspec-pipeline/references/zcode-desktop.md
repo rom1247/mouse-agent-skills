@@ -1,4 +1,4 @@
-# 原生执行协议（ZCode、Claude Code 与 Orca）
+# 原生执行协议（Codex、ZCode、Claude Code 与 Orca）
 
 下文 S 代表技能 scripts 的绝对目录，NAME 代表 change。Node.js 22.20+。ZCode 创建闲时任务时写完整指令 `$openspec-pipeline NAME --mode idle`。只有客户端队列选择闲时通道。闲时始终前台串行，包括审查 A、B，不启动外部模型、后台命令或监控。普通默认可并行审查。两者均默认安全合回。权限不足不提权。超时后以相同项目和变更新建任务，主动追加消息可能按普通会话计费。见 [闲时任务](https://zcode.z.ai/cn/docs/idle-time-tasks)。
 
@@ -9,7 +9,15 @@
 - 只允许单一写入者。检查上次主代理、子代理、构建进程和对应 worktree 已停止。预检不持有执行锁。SQLite、路径异常、未知 HEAD、损坏状态、两份未归属修改时停止核查。
 - prepare-worktree 按主文 2.0 仅建一次，分支 pipeline/NAME，先同步并校验未提交产物。主目录存在历史断点时保留原阶段和轮次。不要复制凭据。主工作区中的未提交文件不能擅自删除或覆盖。
 - reconcile 核实 inFlight、diff、勾选和真实测试，优先补未验项。revalidate 对比摘要，按影响回退至规格对账或受影响批次并复验。不能直接更新指纹放行。旧格式没有批次映射时先核清再迁移。
-- await-confirmation 等待用户已指定的规格卡点放行。resolve-blocker 仅在阻塞已解决且轮数允许时恢复。done 只报告，核对历史提交。检测到提交通知或 deliveryCheckpoint 时先核验实际提交树、父提交、主分支和工作区，已合回只补记结果，提交未合回保留提交并报告，不重复提交。
+- await-confirmation 等待用户已指定的规格卡点放行。resolve-blocker 仅在阻塞已解决且轮数允许时恢复。done 只报告，核对历史提交。检测到提交通知或 deliveryCheckpoint 时先核验实际提交树、父提交、主分支和工作区，已合回只补记结果，提交未合回按下文恢复，不重复提交。
+
+## 4.1 隔离准备和交付恢复
+
+默认 Pre-apply 已建树，读到 specCheckpoint 按 action 续接，不再 bind。首次实施时写入真实 mode 和策略，保留旧限制。preparingSpecs 仍在时先确认准备进程已结束，未通过对账不进入编码。首次派发前和停止时展示 deliveryBlockers、nextSteps 和上次 stopReason。只在受控更新时保存 observedAt 和现场交付状态。运行结束、保留交付和已合回分别报告。
+
+recover-delivery 时只读核对 facts、暂存树、父提交、四门禁和策略。禁止重写已暂存的报告、重新准备基线或创建第二次提交。无阻塞时在目标树重跑 `node S/native.mjs deliver NAME`，脚本在锁内验证 prepared 或 committed，主区已快进时只补终态。无法证明现场一致则保留，报告实际差异。恢复建议仅引用脚本 nextSteps，禁止建议直接 merge 或先在主区提交再直接重试。
+
+ZCode 闲时在断点 hostSessionIds 记录已确认的本次宿主会话 ID。报告时用 `node S/native.mjs metrics NAME [SESSION_ID ...]`，只读本机任务索引、用量和工具统计。按事件时刻归入最近记录的 phase，阶段缺失时注明估算口径。仅返回聚合数据，未结束时最终墙钟可在结束后复查。未提供、无法核实、非闲时或宿主数据不兼容则标不可用，不推断账单。合回耗时仅在终态且有完成事件时列出。
 
 ## 文档断点交接
 

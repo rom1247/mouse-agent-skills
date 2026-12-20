@@ -1,3 +1,4 @@
+import {deliveryCheck} from './delivery-check.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -6,6 +7,7 @@ import {inspect,fingerprint} from './desktop.mjs';
 import {git,refuse,Refusal,databasePath,hash} from './workspace.mjs';
 import {withDeliveryLock} from './delivery.mjs';
 import {work,checklist,scope,facts} from './work.mjs';
+import {metrics} from './metrics.mjs';
 import {maven} from './maven.mjs';
 
 function save(file,value) {
@@ -20,8 +22,9 @@ function deliver(s,dir,file) {
   const tasks=checklist(dir);
   const accepted=new Set(s.completedBatches.flatMap(id=>s.batches?.[id]??[]));
   if([...tasks].some(([id,checked])=>!checked||!accepted.has(id))) refuse('unverified');
-  if(check.action!=='delivery-checks'||check.root!==fs.realpathSync('.')||
-     !s.digest||s.digest!==check.digest||s.envBlockedTasks?.length!==0||s.blocker||
+  const recovery=check.action==='recover-delivery';
+  if(!s.mainBranch||!s.baseSha||s.inFlight||(!recovery&&check.action!=='delivery-checks')||check.root!==fs.realpathSync('.')||
+     !s.digest||s.digest!==(recovery?s.deliveryCheckpoint.digest:check.digest)||s.envBlockedTasks?.length!==0||s.blocker||
      Object.keys(s.deferredGroups??{}).length||
      !['strict','regression','reviewA','reviewB'].every(k=>s.gates?.[k]===s.digest)) refuse('unverified');
   if(!Array.isArray(files)||!files.length||!files.includes(dir+'pipeline-report.md')||
@@ -36,10 +39,21 @@ function deliver(s,dir,file) {
     }
   }
   const main=fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9));
-  const safe=()=>git('-C',main,'branch','--show-current').trim()===s.mainBranch &&
-    git('-C',main,'rev-parse','HEAD').trim()===s.baseSha &&
-    !git('-C',main,'status','--porcelain','--untracked-files=all');
+  const safe=()=>deliveryCheck(main,s).deliveryStatus==='PENDING';
   if(!safe()) refuse('main-changed');
+  if(recovery){
+    const {tree,step,commit}=s.deliveryCheckpoint;
+    const staged=step==='prepared';
+    const actual=lines(git('diff','--no-renames','--name-only','-z',s.baseSha,...(staged?[]:['HEAD']),'--'));
+    if(actual.length!==files.length||actual.some(f=>!files.includes(f))||
+       lines(git('ls-files','--others','--exclude-standard','-z')).some(f=>f!==file&&!s.localConfig?.includes(f))||
+       git('diff','--name-only')||git('write-tree').trim()!==tree) refuse('checkpoint-mismatch');
+    if(!staged) {
+      if(git('show','-s','--format=%P %T','HEAD').trim()!==s.baseSha+' '+tree) refuse('commit-mismatch');
+      return finish(s,main,file,commit);
+    }
+    return commitPrepared(s,main,file,tree);
+  }
   const {unlisted,missing}=scope(s,file);
   if(unlisted.length||missing.length) refuse('scope');
   const signature=f=>fs.existsSync(f)?hash(fs.readFileSync(f)):null;
@@ -51,30 +65,39 @@ function deliver(s,dir,file) {
   if(staged.length!==files.length||staged.some(f=>!files.includes(f))||git('diff','--name-only','-z'))
     refuse('staging-mismatch');
   const tree=git('write-tree').trim();
-  s.deliveryCheckpoint={step:'prepared',tree};
+  s.deliveryCheckpoint={step:'prepared',tree,digest:s.digest};
   save(file,s);
-  if(!safe()||git('rev-parse','HEAD').trim()!==s.baseSha) refuse('main-changed');
+  return commitPrepared(s,main,file,tree);
+}
+
+function commitPrepared(s,main,file,tree) {
+  if(deliveryCheck(main,s).deliveryStatus!=='PENDING'||git('write-tree').trim()!==tree||git('rev-parse','HEAD').trim()!==s.baseSha) refuse('main-changed');
   git('commit','-m','OpenSpec: '+s.changeName);
   const commit=git('rev-parse','HEAD').trim();
   if(git('show','-s','--format=%P %T',commit).trim()!==s.baseSha+' '+tree||
      git('branch','--show-current').trim()!==s.worktreeBranch||git('diff','HEAD','--name-only'))
     refuse('commit-mismatch');
-  s.deliveryCheckpoint={step:'committed',tree,commit};
+  s.deliveryCheckpoint={step:'committed',tree,commit,digest:s.digest};
   save(file,s);
-  if(!safe()) refuse('main-changed');
-  git('-C',main,'merge','--ff-only','--no-overwrite-ignore',commit);
+  return finish(s,main,file,commit);
+}
+
+function finish(s,main,file,commit) {
+  const live=deliveryCheck(main,s);
+  if(live.deliveryStatus!=='PENDING') refuse('main-changed');
+  if(!live.alreadyAdvanced) git('-C',main,'merge','--ff-only','--no-overwrite-ignore',commit);
   if(git('-C',main,'rev-parse','HEAD').trim()!==commit||
     git('-C',main,'branch','--show-current').trim()!==s.mainBranch) refuse('merge-mismatch');
-  Object.assign(s,{phase:'COMPLETED',executionStatus:'FINISHED',mergedCommit:commit});
+  Object.assign(s,{phase:'COMPLETED',executionStatus:'FINISHED',mergedCommit:commit,deliveryStatus:'MERGED',deliveryBlockers:[],observedAt:Date.now()});
   s.deliveryCheckpoint.step='verified';
   save(file,s);
   return {delivery:'merged',commit};
 }
 
 function main(op,name,arg,...extra) {
-  const build=['maven-init','maven','maven-check'].includes(op);
+  const build=['maven-init','maven','maven-brief','maven-detail','maven-check'].includes(op);
   const dispatch=['begin','note','checkpoint'].includes(op);
-  if(process.env.PIPELINE_RUNNING||!/^[a-zA-Z0-9][\w-]*$/.test(name??'')||(!build&&!dispatch&&extra.length)) refuse('usage');
+  if(process.env.PIPELINE_RUNNING||!/^[a-zA-Z0-9][\w-]*$/.test(name??'')||(!build&&!dispatch&&op!=='metrics'&&extra.length)) refuse('usage');
   const dir='openspec/changes/'+name+'/',file=dir+'workflow-state.json';
   const db=databasePath();
   if(fs.existsSync(db)||fs.realpathSync(file)!==path.resolve(file)) refuse('wrong-workspace');
@@ -82,9 +105,12 @@ function main(op,name,arg,...extra) {
   const s=JSON.parse(raw.replace(/^\uFEFF/,''));
   if(s.changeName!==name||s.worktreeBranch!=='pipeline/'+name||git('branch','--show-current').trim()!==s.worktreeBranch)
     refuse('workspace-mismatch');
+  if(op==='metrics') return metrics(s,arg?[arg,...extra]:s.hostSessionIds??[]);
   if(op==='facts'&&arg===undefined) return facts(s,file,path.dirname(db));
   if(dispatch) return work(op,arg===undefined?[]:[arg,...extra],s,dir,path.dirname(db),()=>{
     if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
+    const {deliveryStatus,deliveryBlockers}=inspect(name,s.mode??'normal');
+    Object.assign(s,{deliveryStatus,deliveryBlockers,observedAt:Date.now()});
     s.updatedAt=Date.now();
     save(file,s);
   });
@@ -103,18 +129,20 @@ function main(op,name,arg,...extra) {
     const completed=boxes.filter(m=>m[1]!==' '&&done.has(m[2])).map(m=>m[2]);
     const stage=({INIT:'plan',ARTIFACTS_READY:'specReview',SPEC_PAUSED:'specReview',REVIEW_PASSED:'work',
       APPLYING:'work',APPLIED:'regression',REGRESSION_PASSED:'reviewA',CODE_REVIEW_PASSED:'deliver',COMPLETED:'complete'})[s.phase]??'work';
-    const state=stage==='complete'||s.executionStatus==='FINISHED'?'done':
-      s.phase==='SPEC_PAUSED'||s.phase==='ABORTED'||s.executionStatus!=='RUNNING'?'paused':'running';
+
     const now=Date.now();
+    const live=deliveryCheck(fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9)),s,
+      s.deliveryPolicy==='review'||s.requireDelivery||s.delivery?.authorized===false);
+    const state=live.runStatus==='COMPLETED'?'done':live.runStatus==='RUNNING'?'running':'paused';
     const data={change:name,stage,state,completed,total:boxes.length,started:s.startedAt,updated:s.updatedAt??now,
-      reason:s.stopReason,commit:s.mergedCommit,delivery:s.mergedCommit?'merged':s.deliveryPolicy==='review'?'review':undefined,
+      reason:s.stopReason,commit:s.mergedCommit,delivery:s.mergedCommit?'merged':live.deliveryStatus==='HELD'?'review':undefined,
       active:{task:s.inFlight?.tasks?.[0]}};
     const common=git('rev-parse','--path-format=absolute','--git-common-dir').trim();
     const log=path.join(common,'pipeline-'+name+'.jsonl');
     if(op==='event') {
       if(!/^(start|batch|stage|decision|test|pause|resume|finish)$/.test(arg??'')) refuse('event-type');
       const record={at:now,kind:arg,mode:s.mode,phase:s.phase,status:s.executionStatus,accepted:completed.length,
-        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,version:'4.0.0'};
+        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,version:'4.1.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
       for(const k of ['elapsedMs','passed','failed','baseline','inputTokens','outputTokens','mavenMs','mavenRuns'])
         if(Number.isSafeInteger(s.metrics?.[k])&&s.metrics[k]>=0) record[k]=s.metrics[k];
       fs.appendFileSync(log,JSON.stringify(record)+'\n');
@@ -128,10 +156,16 @@ function main(op,name,arg,...extra) {
       '最近测试 · 通过 '+metrics.passed+' · 失败 '+metrics.failed+'（存量 '+metrics.baseline+'）':'';
     const env=s.buildEnvironment;
     const buildInfo=env&&arg!=='brief'?`Maven ${env.mavenVersion??'?'} · JDK ${env.javaVersion??'?'} · ${env.configMode??'待核实'} · Nexus ${env.nexusReachable==null?'未探测':env.nexusReachable?'可达':'未通过'} · ${env.executionMode} · ${env.reason}`:'';
-    return {markdown:[arg==='brief'?summary.split('\n').slice(0,4).join('\n'):summary,counts,buildInfo,tests,
+    return {markdown:[arg==='brief'?summary.split('\n').slice(0,4).join('\n'):summary,counts,
+      '运行 '+live.runStatus+' · 交付 '+live.deliveryStatus,
+      ...live.deliveryBlockers.map(b=>b.code+' '+(b.count??b.expected??'')),
+      ...(arg==='detail'?live.nextSteps:[]),buildInfo,tests,
       arg==='detail'?'本地断点 · '+s.phase+' · '+(s.mode==='idle'?'闲时':'普通'):''].filter(Boolean).join('\n\n')};
   }
-  if(op==='deliver'&&!arg) return withDeliveryLock(()=>deliver(s,dir,file));
+  if(op==='deliver'&&!arg) return withDeliveryLock(()=>{
+    if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
+    return deliver(s,dir,file);
+  });
   refuse('usage');
 }
 try { console.log(JSON.stringify(main(...process.argv.slice(2)))); }

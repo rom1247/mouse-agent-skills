@@ -34,11 +34,55 @@ function reports() {
   });
 }
 
+function diagnose(data) {
+  if(data.exitCode===0) return {outcome:'pass'};
+  const script=fileURLToPath(new URL('./maven-diagnostic.py',import.meta.url));
+  const r=spawnSync(process.platform==='win32'?'python':'python3',['-I',script],{
+    input:JSON.stringify(data),encoding:'utf8',windowsHide:true,timeout:10000});
+  if(r.status===0) try { return JSON.parse(r.stdout); } catch {}
+  return {outcome:'unknown',source:'unavailable'};
+}
+
+function classify(intent,expected,diagnostic) {
+  if(diagnostic.outcome==='compile-error') return 'compile-error';
+  if(intent==='mutation') return 'mutation-check';
+  if(diagnostic.outcome==='pass') return intent==='red'?'unexpected-pass':'pass';
+  if(intent==='unknown') return 'unknown';
+  const failure=diagnostic.failures?.[0];
+  if(intent==='red'&&failure&&diagnostic.assertions===1&&!diagnostic.errors&&
+     expected===failure.test+'#'+failure.method+'@'+failure.exception) return 'expected-red';
+  return 'unexpected-fail';
+}
+
+function brief(data,receipt){
+  const {exitCode,lastSummary,elapsedMs,unchanged,classification,diagnostic}=data;
+  return {exitCode,lastSummary,elapsedMs,unchanged,classification,diagnostic,receipt:path.basename(receipt)};
+}
+
 export function maven(op,args,s,dir,persist) {
-  if(!fs.existsSync('pom.xml')||fs.realpathSync('.')!==fs.realpathSync(s.worktreePath)||
-    ['COMPLETED','ABORTED','SPEC_PAUSED'].includes(s.phase)) refuse('maven-workspace');
+  if(fs.realpathSync('.')!==fs.realpathSync(s.worktreePath)||op!=='maven-detail'&&(!fs.existsSync('pom.xml')||
+    ['COMPLETED','ABORTED','SPEC_PAUSED'].includes(s.phase))) refuse('maven-workspace');
   const root=git('rev-parse','--absolute-git-dir').trim();
   const prefix=path.join(root,'maven-'+randomUUID());
+  if(op==='maven-detail'){
+    if(args.length!==1||!/^maven-[a-f0-9-]{36}\.json$/.test(args[0])) refuse('usage');
+    const file=path.join(root,args[0]);
+    if(!fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()) refuse('missing-receipt');
+    const data=JSON.parse(fs.readFileSync(file,'utf8'));
+    if(!data.diagnostic){
+      const output=file.slice(0,-5)+'.log';
+      if(!fs.lstatSync(output,{throwIfNoEntry:false})?.isFile()) refuse('missing-log');
+      data.diagnostic=diagnose({...data,output,xml:[]});
+    }
+    return {...brief(data,file),intent:data.intent,expected:data.expected,reason:data.reason,
+      reports:data.xml?.length,source:data.source,commandDigest:data.commandDigest};
+  }
+  let intent='unknown',expected;
+  if(op==='maven-brief'){
+    if(args[0]?.startsWith('--intent=')) intent=args.shift().slice(9);
+    if(args[0]?.startsWith('--expect=')) expected=args.shift().slice(9);
+    if(!['unknown','red','green','mutation','regression'].includes(intent)||expected&&intent!=='red') refuse('usage');
+  }
   if(op==='maven-init') {
     if(args.some(a=>!['--skip-git','--recover'].includes(a))) refuse('usage');
     s.buildEnvironment={executionMode:'blocked',reason:'preflight-incomplete',offlineVerified:false};
@@ -72,6 +116,13 @@ export function maven(op,args,s,dir,persist) {
   const receipt=prefix+'.json';
   const xml=reports().filter(x=>!before.some(y=>x.file===y.file&&x.mtime===y.mtime&&x.hash===y.hash));
   const data={...result,argsHash:hash(JSON.stringify(args)),at:Date.now(),source,unchanged:source===fingerprint('.',dir),xml};
+  data.dispatch=s.inFlight?.dispatch;
+  data.groups=s.inFlight?.groups;
+  data.intent=intent;
+  data.expected=expected;
+  data.diagnostic=diagnose(data);
+  data.classification=classify(intent,expected,data.diagnostic);
   fs.writeFileSync(receipt,JSON.stringify(data)+'\n',{flag:'wx'});
+  if(op==='maven-brief') return brief(data,receipt);
   return {...result,receipt,reportCount:xml.length,unchanged:data.unchanged};
 }

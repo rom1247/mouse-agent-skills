@@ -15,7 +15,7 @@ metadata:
 
 流程只有一份。技术栈的差异都在数据包里（`assets/stacks/`），不用为不同语言改流程；确定性操作交给脚本，agent 只负责判断和沟通。
 
-## 配合 Pipeline 4.0
+## 配合 Pipeline 4.1
 
 设计级别决定模板。实施复杂度决定哪些工作可在同一上下文连续推进，验证风险决定独立复验范围。默认按业务结果规划数字任务，逐场景关联验证，允许同一行为组内合并同阶段测试。保留测试先行、权限与事务等风险验证。走查模式给出步骤和预期。Java 项目仅在 Maven 构建时加入原生流水线入口提示。
 
@@ -39,14 +39,14 @@ metadata:
 
 - **`scripts/bootstrap.mjs`** — 四个子命令 `detect`、`plan`、`apply`、`verify`，结果都是 JSON，`--help` 看用法。零依赖，不提问，`plan` 不写文件。
 
-下文命令里的 `${CLAUDE_SKILL_DIR}` 是本文件所在目录。它没被替换成路径时，换成实际路径。
+下文 S 代表当前加载的 SKILL.md 所在目录。执行前替换为实际绝对路径，保留引号。交互时用当前宿主可用的提问工具，缺少工具时直接在对话中询问。
 
 ## 流程
 
 ### 1. 探测
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" detect "<目标>"
+node "S/scripts/bootstrap.mjs" detect "<目标>"
 ```
 
 读 `stack`、`confidence`、`options`、`state`、`availableStacks`。
@@ -56,14 +56,16 @@ node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" detect "<目标>"
 优先级：用户明说 > 上次记录（`openspec/bootstrap.json`）> 探测 > 默认。
 
 - `confidence` 是 `high`：技术栈直接用，不再问。
-- 探测不到或有歧义：用 AskUserQuestion 让用户在 `availableStacks` 里选。用户指定的技术栈没有栈包时如实说明，按 `generic` 只装基础集；用户说明是界面类项目（网页、小程序、App）时加 `--set verify_mode=walkthrough`，tasks 规则就不按严格 TDD 规划。
+- 探测不到或有歧义：让用户在 `availableStacks` 里选。用户指定的技术栈没有栈包时如实说明，按 `generic` 只装基础集；用户说明是界面类项目（网页、小程序、App）时加 `--set verify_mode=walkthrough`，tasks 规则就不按严格 TDD 规划。
 - `unresolved` 非空：问用户这些选项，用 `--set` 传回去。能从仓库看出来的不要问；没问到也不影响写入。
 - 无法和用户确认（子代理、非交互）：停下并说明缺什么，不要猜。
 
 ### 3. 出计划
 
+在 plan 和 apply 中传入相同的 `--tools`。优先使用用户指定值，否则按当前宿主选择 Codex 的 `codex`、ZCode 的 `zcode` 或 Claude Code 的 `claude`，未知宿主用 `agents`。
+
 ```bash
-node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" plan "<目标>" [参数]
+node "S/scripts/bootstrap.mjs" plan "<目标>" [参数]
 ```
 
 看 `config.mode`、`config.diff`、`config.changes`、`templates`、`warnings`、`init`。
@@ -77,7 +79,7 @@ node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" plan "<目标>" [参数]
 
 ### 4. 初始化（仅当 `init.needed` 为 true）
 
-执行 `init.command`。其中 `--tools` 的取值：用户指定 > 当前 agent（ZCode 用 `zcode`，Claude Code 用 `claude`）> `agents`。PowerShell 里逗号列表要加引号，如 `--tools "claude,zcode"`。
+核对并执行 `init.command`。PowerShell 里逗号列表要加引号，如 `--tools "codex,claude,zcode"`。
 
 ### 5. 执行
 
@@ -86,14 +88,14 @@ node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" plan "<目标>" [参数]
 ### 6. 验证
 
 ```bash
-node "${CLAUDE_SKILL_DIR}/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名>]
+node "S/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名>]
 ```
 
 `ok` 为 false 时按 `checks` 修复后重跑。
 
 ## 项目知识索引
 
-在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 4.0 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。
+在实际初始化完成、当前目录为 Git 仓库根且同级安装了 openspec-pipeline 4.0+ 时，用 Node.js 22.20+ 运行同级 `openspec-pipeline/scripts/context.mjs`，按其 references/context.md 准备可复用的项目知识索引。只在本地 Git 管理目录写索引，禁止写入密钥或未脱敏源码。只读、预览、非 Git 目录或缺依赖时跳过，后续 Pipeline 可补建。
 
 ## 汇报格式
 

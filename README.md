@@ -1,6 +1,6 @@
 # mouse-agent-skills
 
-围绕 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 沉淀的一组 Agent Skills，把 spec-driven 开发里「讨论收口 → 分级设计 → 一致性对账 → 隔离实施 → 双审查 → 合回主分支」这条链路固化成可复用的技能。主要在 Claude Code 和 ZCode 里使用，技能文本为简体中文。
+围绕 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 沉淀的一组 Agent Skills，把 spec-driven 开发里「讨论收口 → 分级设计 → 一致性对账 → 隔离实施 → 双审查 → 合回主分支」这条链路固化成可复用的技能。适用于 Codex、Claude Code 和 ZCode，技能文本为简体中文。
 
 - **用户级技能**：装一次，所有项目可用。
 - **项目侧只带配置**：`openspec/config.yaml` 和 `openspec/templates/`，以及 `openspec-bootstrap` 记录本次选择的 `openspec/bootstrap.json`，随项目提交。
@@ -17,7 +17,7 @@
 | [`openspec-pre-apply`](skills/openspec-pre-apply/SKILL.md) | **实施前文档**：生成或补齐规格，严格校验、对账、限轮修复后停止 | 「先出文档并对账，不实施」「跑到 apply 前」 |
 | [`openspec-pipeline`](skills/openspec-pipeline/SKILL.md) | **端到端自动流水线**：worktree 隔离 → 收口对账 → 按业务连续实施 → 回归门禁 → 双审查员 → 安全合回主分支 → 交付报告。不自动 archive | 「跑 pipeline」「隔离跑完并合回主分支」 |
 
-已讨论并拍板后，运行 `$openspec-pre-apply <name>` 可在当前工作区先准备文档。只需生成产物可用 `openspec-ff-plan`。想在独立 worktree 里准备并保留流水线断点，使用 `$openspec-pipeline <name> --pause-after-spec`。参见[历史用量分析](docs/pre-apply-evaluation.md)。
+已讨论并拍板后，运行 `$openspec-pre-apply <name>` 默认在独立工作树准备规格、严格校验并完成对账，停在实施前。需要 2.0 的原地行为时使用 `$openspec-pre-apply <name> --in-place`。只需生成产物可用 `openspec-ff-plan`。需要流水线的显式人工确认点，使用 `$openspec-pipeline <name> --pause-after-spec`。参见[历史用量分析](docs/pre-apply-evaluation.md)。
 
 文档对账通过后会写入本地 `workflow-state.json`，不要提交该文件。随后运行 `$openspec-pipeline <name>`，原生流水线建树核验后直接进入实施。文档变化会重新对账，产物缺失会先补缺。仅提交内容相同的目标文档可复用审查。未提交的原件会保留，并阻止自动合回。外部 store 和独立 CLI 不支持此断点。详见[交接协议](skills/openspec-pipeline/references/zcode-desktop.md#文档断点交接)。
 
@@ -27,19 +27,37 @@
 - **design 分级**。收口时判小 / 中 / 大，design 按级别套 `design-small.md`、`design-medium.md`、`design-large.md`。
 - **自动化不越过人**。`openspec-pipeline` 所有完整流程默认在门禁通过时本地安全快进，`--no-merge` 保留成果。业务拍板和当前变更归档留给人，已完成且确有依赖的前置变更按规则处理。需要时加 `--pause-after-spec`，在规格阶段后停下来等确认。
 
-## Pipeline 4.0
+## Pipeline 4.1
 
-原生执行采用**一次派发、多个检查点**。项目设计模板、实施复杂度和验证风险分别判定。配套的 `openspec-finalize-explore`、`openspec-ff-plan`、`openspec-review-artifacts`、`openspec-pre-apply` 均为 2.0。沿用原有命令，3.x 已审文档、已验批号和进行中断点不重建。
+推荐先运行 `$openspec-pre-apply sample`，随后用 `$openspec-pipeline sample` 接力。ZCode 闲时队列使用 `$openspec-pipeline sample --mode idle`。主区若有未提交修改，预检列出重叠和其他阻塞，保留原件。阶段达标与合回状态分别展示。Maven 原生任务使用精简回执和失败诊断。参见[升级设计与验收口径](docs/openspec-pipeline-4.1-design.md)。
+
+原生执行采用**一次派发、多个检查点**。项目设计模板、实施复杂度和验证风险分别判定。配套的 `openspec-finalize-explore`、`openspec-ff-plan`、`openspec-review-artifacts` 均为 2.0，`openspec-pre-apply` 为 2.1。除默认准备位置改变外沿用原有命令，3.x 已审文档、已验批号和进行中断点不重建。
 
 - 共享代码、调用链和测试夹具由同一代理连续修改。一个开发任务可覆盖多个验收场景。项目要求每红一例时，保留逐例红绿重构，减少上下文切换。安全、并发、事务、迁移继续独立复验。
 - [原生检查点](skills/openspec-pipeline/references/context.md)用 `begin` 记录派发，`note` 保存可恢复的阶段证据，主代理复核后用 `checkpoint` 收口。`facts` 从实际 Git 和回执读取交付阻塞、暂存数量与构建成本。`maven-check` 只提供复用候选。
 - **评测口径** 规格已确认、构建可离线、跨层但规则清晰的中型变更，以同基线、同模型、同验收场景从启动到可合并的活动时间为准。约 90 分钟优秀、120 分钟合理。合并跨票据的实际执行区间，外部等待和交付阻塞另列。记录派发数、构建次数与耗时、未覆盖风险、回归、缺陷和合回结果。未过质量门禁不算达标。目标未经实跑验证，不作为超时或降级依据。
 
-默认原生执行。仅在普通会话手动指定 `$openspec-pipeline sample --runner claude`、`--runner zcode` 或 `--runner auto` 才选独立调度。只生成实验计划可附加「仅准备，不启动」。[自动准备计划](skills/openspec-pipeline/references/local-runner.md#手动选择入口)支持单模块 Maven 测试回执。独立 CLI 使用普通额度。
+默认原生执行。仅在普通会话手动指定 `$openspec-pipeline sample --runner claude`、`--runner codex`、`--runner zcode` 或 `--runner auto` 才选独立调度。只生成实验计划可附加「仅准备，不启动」。[自动准备计划](skills/openspec-pipeline/references/local-runner.md#手动选择入口)支持单模块 Maven 测试回执。独立 CLI 使用普通额度。
 
 - [自主决策与环境](skills/openspec-pipeline/references/autonomy.md)及[项目索引与测试证据](skills/openspec-pipeline/references/context.md)
 - [普通任务额度恢复及可选 Orca Hook](skills/openspec-pipeline/references/recovery.md)。无可靠唤醒能力时仅保存断点。
 - 闲时记录耗时，不启用窗口预算。原生交付和 CLI 共用仓库交付锁，主目录不干净或无法快进时保留现场，不推送。
+
+## Codex 安装与运行
+
+在目标项目中运行 `openspec init --scope global --tools codex` 安装官方技能，确认当前 OpenSpec 配置包含 `openspec-ff-change`、`openspec-apply-change` 和 `openspec-verify-change`。缺少时通过 `openspec config profile` 选择对应流程，再更新技能。
+
+将本仓库 `skills/` 下的七个完整目录复制到 `~/.agents/skills/`，或只装到目标项目的 `.agents/skills/`。保留 scripts、assets、references 和 agents 目录。已有同名技能时先比较本地改动。Codex 无需 Claude 的目录链接。新会话中输入 `$` 检查加载情况。参见 [Codex 技能目录和界面元数据](https://developers.openai.com/codex/skills/)。
+
+| 场景 | 在 Codex 对话中输入 |
+| --- | --- |
+| 隔离准备规格并对账 | `$openspec-pre-apply sample` |
+| 当前工作区准备规格并对账 | `$openspec-pre-apply sample --in-place` |
+| 原生子代理执行并保留现场 | `$openspec-pipeline sample --mode normal --no-merge` |
+| 独立 CLI 只生成计划 | `$openspec-pipeline sample --runner codex --no-merge 仅准备，不启动` |
+| 独立 CLI 执行并保留现场 | `$openspec-pipeline sample --runner codex --no-merge` |
+
+原生执行依赖可用的独立子代理。独立执行需要已配置的 Codex CLI，支持 [codex exec 的 JSONL 输出](https://developers.openai.com/codex/noninteractive/) 和本仓库的[沙箱及子代理参数](skills/openspec-pipeline/references/local-runner.md)。两种模式分别使用 JSON 和 SQLite 断点，不能互换。省略 `--no-merge` 的新完整计划默认通过门禁后快进合回。
 
 ## ZCode 桌面版普通任务和闲时任务
 
@@ -58,13 +76,13 @@
 
 ## Maven 项目
 
-将 `maven-mirror-switch` 2.0 和 `openspec-pipeline` 4.0 安装在同一技能根目录。系统 Maven 3.9.x 与 Python 3.9+，按项目设置 JDK。用 `$maven-mirror-switch status` 查看配置，`doctor` 检查示例路由和 Nexus。手动 `home` 默认离线，`restore` 只撤销未被改动的托管配置。[原生 Stage 0](skills/openspec-pipeline/references/maven.md) 先验证离线编译，后续批次复用环境并保存测试回执。自动运行不修改全局设置或 IDE。
+将 `maven-mirror-switch` 2.0 和 `openspec-pipeline` 4.1 安装在同一技能根目录。系统 Maven 3.9.x 与 Python 3.9+，按项目设置 JDK。用 `$maven-mirror-switch status` 查看配置，`doctor` 检查示例路由和 Nexus。手动 `home` 默认离线，`restore` 只撤销未被改动的托管配置。[原生 Stage 0](skills/openspec-pipeline/references/maven.md) 先验证离线编译，后续批次复用环境并保存测试回执。自动运行不修改全局设置或 IDE。
 
 运行 `python -B tests/maven-mirror-switch/test_maven.py` 验证配置保护、切换回滚和限次恢复。
 
 ## 独立 CLI、主会话进度卡片和看板
 
-[独立调度器](skills/openspec-pipeline/references/local-runner.md) 支持 Claude Code 和 ZCode 普通 CLI。用 Node.js 22.20+ 内置 SQLite 保存断点，无需额外安装数据库。启动后可释放主会话。完整计划从已提交的 `explore.md` 和授权任务表开始，自动建 worktree、补规格、严格校验、对账、逐任务执行和验收、全量回归、双审查、限轮修复与复验，最后出具报告。完整计划默认 `delivery: "ff-only"`，通过仓库交付锁提交并快进合回；`review` 保留现场。旧计划没有 `pipeline` 字段，仍只执行逐任务验收。
+[独立调度器](skills/openspec-pipeline/references/local-runner.md) 支持 Codex、Claude Code 和 ZCode 普通 CLI。用 Node.js 22.20+ 内置 SQLite 保存断点，无需额外安装数据库。启动后可释放主会话。完整计划从已提交的 `explore.md` 和授权任务表开始，自动建 worktree、补规格、严格校验、对账、逐任务执行和验收、全量回归、双审查、限轮修复与复验，最后出具报告。完整计划默认 `delivery: "ff-only"`，通过仓库交付锁提交并快进合回；`review` 保留现场。旧计划没有 `pipeline` 字段，仍只执行逐任务验收。
 
 在目标仓库主目录执行。先按[完整计划示例和测试回执协议](skills/openspec-pipeline/references/local-runner.md#操作指南)准备项目外的计划文件。保留技能的 `scripts/`、`assets/` 和 `references/` 目录。
 
@@ -80,6 +98,7 @@ node "$scripts/progress.mjs" card $run.root
 | 发起会话 | 推荐配置 | 更新方式 |
 | --- | --- | --- |
 | Orca 原生聊天 | `orca` 或 `auto` | 调度器向原聊天排队发消息 |
+| Codex | `codex` | 在发起会话按需读取本地进度卡片，无自动推送 |
 | Claude Code | `claude` | 主会话用 Monitor 监听变化，或用 /loop 定时查询 |
 | ZCode 普通任务 | `zcode` | 会话内定时任务合并读取最新进度 |
 | 只需本机记录 | `local` | 手动查询或使用独立看板 |
@@ -119,7 +138,7 @@ change 级（每个需求走一遍）
 | 场景 | 需要同时可见的技能 |
 | --- | --- |
 | `openspec-ff-plan` | `openspec-finalize-explore`（本仓库）、`openspec-ff-change`（官方） |
-| `openspec-pre-apply` | `openspec-ff-plan` 及其依赖、`openspec-review-artifacts`，自动续接还需 `openspec-pipeline` 3.3+ 的脚本 |
+| `openspec-pre-apply` | `openspec-ff-plan` 及其依赖、`openspec-review-artifacts`，隔离准备和自动续接需 `openspec-pipeline` 4.1+ 的脚本 |
 | `openspec-pipeline` | `openspec-ff-plan`、`openspec-review-artifacts`（本仓库）；`openspec-apply-change`、`openspec-verify-change`（官方）；Claude Code 内置的 `code-review`，没有时改用自带的 `references/bug-review-prompt.md` |
 | design 分级 | 不靠技能，靠**项目里**跑过 `openspec-bootstrap`。没跑过的话，design 退回 CLI 默认骨架 |
 
@@ -144,7 +163,7 @@ openspec init --scope global --tools claude
 
 ## 安装
 
-两种方式选一种，都能让 Claude Code 看到这 7 个技能。
+以下两种方式用于 Claude Code。Codex 参见上方「Codex 安装与运行」。
 
 | | 方式一：`skills` CLI | 方式二：手动 |
 | --- | --- | --- |
@@ -237,7 +256,7 @@ git -C "$HOME/mouse-agent-skills" pull      # 换成你的克隆位置，然后�
 
 ## 装完之后：给项目配分级工作流
 
-Bootstrap 2.0 对齐 Pipeline 4.0。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 warnings，已生成的任务保持原样。
+Bootstrap 2.0 兼容 Pipeline 4.1。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 warnings，已生成的任务保持原样。
 
 技能是用户级的，但生成 design 时读的是**项目里** `openspec/config.yaml` 的 rules。所以每个要用这套流程的项目，还要做一次项目级配置。在项目里开一个会话，说「初始化 openspec」或「把这个项目也配上」，会触发 `openspec-bootstrap`。它按项目状态决定怎么做：
 
@@ -318,7 +337,9 @@ skills/
 │   └── evals/evals.json                  # 技能的评测用例
 ├── openspec-finalize-explore/SKILL.md
 ├── openspec-ff-plan/SKILL.md
-├── openspec-pre-apply/SKILL.md
+├── openspec-pre-apply/
+│   ├── SKILL.md
+│   └── agents/openai.yaml                # Codex 界面信息
 ├── openspec-review-artifacts/SKILL.md
 └── openspec-pipeline/
     ├── SKILL.md
@@ -348,7 +369,9 @@ node --test
 
 `openspec-bootstrap` 的测试覆盖技术栈探测、配置写入与合并、规则和模板更新、结果校验，以及不同技术栈、档位和选装模块下的规则组合。本机装了 OpenSpec CLI 时，会额外用真实 CLI 读回校验；没装则跳过这一项。需要 Node.js 22.20+。
 
-单独验证桌面预检可运行 `node --test tests/openspec-pipeline/desktop.test.mjs`，覆盖跨会话定位、中断核查、文件变化、交付限制和两种断点的隔离。单独验证调度器可运行 `node --test tests/openspec-pipeline/runner.test.mjs`。测试使用临时本地 Git 副本、独立 worktree 和模拟子进程，覆盖两套 CLI 的普通与流式回执、权限拒绝、互斥、崩溃恢复、限流、验收及增量统计，不调用模型或提交真实闲时任务。
+用 `node --test --test-name-pattern Codex tests/openspec-pipeline/codex.test.mjs tests/openspec-pipeline/full.test.mjs` 检查 Codex 计划、JSONL、只读双审和失败回执。
+
+单独验证桌面预检可运行 `node --test tests/openspec-pipeline/desktop.test.mjs`，覆盖跨会话定位、中断核查、文件变化、交付限制和两种断点的隔离。单独验证调度器可运行 `node --test tests/openspec-pipeline/runner.test.mjs`。测试使用临时本地 Git 副本、独立 worktree 和模拟子进程，覆盖 Claude Code 和 ZCode 的普通与流式回执、权限拒绝、互斥、崩溃恢复、限流、验收及增量统计，不调用模型或提交真实闲时任务。
 
 给 `openspec-bootstrap` 加一个技术栈：
 

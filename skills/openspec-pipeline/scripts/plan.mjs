@@ -6,7 +6,7 @@ import {resolveEntry} from './executor.mjs';
 import {settings} from './progress.mjs';
 
 function prepare(engine,input,output,flag,...rest) {
-  if(process.env.PIPELINE_RUNNING||!['auto','claude','zcode'].includes(engine)||
+  if(process.env.PIPELINE_RUNNING||!['auto','claude','zcode','codex'].includes(engine)||
     !input||!output||rest.length||(flag&&flag!=='--no-merge')) refuse('usage');
   const root=fs.realpathSync(git('rev-parse','--show-toplevel').trim());
   const parent=fs.realpathSync(path.dirname(path.resolve(output)));
@@ -16,7 +16,9 @@ function prepare(engine,input,output,flag,...rest) {
   const manifest=JSON.parse(fs.readFileSync(input,'utf8').replace(/^\uFEFF/,''));
   const {change,tasks,specFiles,regression}=manifest;
   if(!/^[a-zA-Z0-9][\w-]*$/.test(change??'')) refuse('invalid-change');
-  const kind=engine==='auto'?manifest.executor?.kind??(process.env.CLAUDECODE?'claude':null):engine;
+  const {CLAUDECODE,CODEX_THREAD_ID}=process.env;
+  const host=CLAUDECODE && CODEX_THREAD_ID ? null : CLAUDECODE ? 'claude' : CODEX_THREAD_ID ? 'codex' : null;
+  const kind=engine==='auto'?manifest.executor?.kind??host:engine;
   if(!kind||(manifest.executor&&manifest.executor.kind!==kind)) refuse('engine-required');
   const plan={change,tasks,baseSha:git('rev-parse','HEAD').trim(),branch:'pipeline/'+change,
     timeoutMs:manifest.timeoutMs??1200000,executor:manifest.executor??{kind,command:[kind]},

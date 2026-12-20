@@ -13,12 +13,12 @@ import { initialize, step } from './pipeline.mjs';
 import { resetAt } from './quota.mjs';
 import { progress, settings } from './progress.mjs';
 
-async function execute([file,...args], id, nonce, launch, timeoutMs, executor) {
+async function execute([file,...args], id, nonce, launch, timeoutMs, executor, input) {
   const cwd = process.cwd();
   const env = {...process.env};
   for (const key of Object.keys(env)) if (/^(ORCA_|PIPELINE_)/i.test(key)) delete env[key];
   Object.assign(env,{PIPELINE_TASK:id,PIPELINE_NONCE:nonce,PIPELINE_RUNNING:'1'});
-  const child = launch(() => spawn(file,args,{cwd,env,windowsHide:true,stdio:['ignore','pipe','pipe']}));
+  const child = launch(() => spawn(file,args,{cwd,env,windowsHide:true,stdio:[input!==undefined?'pipe':'ignore','pipe','pipe']}));
   if (!child) return {reason:'requested'};
   const output = decoder(executor);
   let reason;
@@ -28,6 +28,10 @@ async function execute([file,...args], id, nonce, launch, timeoutMs, executor) {
     child.stdout.destroy();
     child.stderr.destroy();
     child.kill('SIGKILL');
+  }
+  if (input!==undefined) {
+    child.stdin.on('error',()=>{ reason ??= 'stdin-error'; });
+    child.stdin.end(input);
   }
   child.stdout.setEncoding('utf8').on('data', data => {
     if (!output.push(data)) stop('output-limit');
@@ -111,9 +115,10 @@ function observe(state) {
 }
 
 async function workTask(plan, task, track, attempt, prompt, readOnly, receive) {
-  const work = await execute(command(plan,task,prompt,readOnly),task.id,randomUUID(),track(prompt ? task.id : 'work'),plan.timeoutMs,plan.executor);
+  const {argv,input} = command(plan,task,prompt,readOnly);
+  const work = await execute(argv,task.id,randomUUID(),track(prompt ? task.id : 'work'),plan.timeoutMs,plan.executor,input);
   attempt.tools = work.tools;
-  attempt.format = plan.executor.format ?? 'json';
+  attempt.format = plan.executor.kind==='codex' ? 'stream-json' : plan.executor.format ?? 'json';
   attempt.workExit = work.code;
   attempt.tokens = usage(plan.executor.kind,work.result?.usage);
   const models=Object.keys(work.result?.modelUsage ?? {});
@@ -132,6 +137,7 @@ async function workTask(plan, task, track, attempt, prompt, readOnly, receive) {
   if (work.code !== 0) return work.diagnostic ?? 'abnormal-exit';
   if (!work.result) return work.diagnostic ?? 'missing-result';
   if (!successful(plan.executor,work.result)) return 'worker-failed';
+  if (plan.executor.kind==='codex' && !readOnly && work.result.response.trim()!=='EDITED') return 'worker-failed';
   receive?.(plan.executor.kind==='claude' ? work.result.result : work.result.response);
 }
 

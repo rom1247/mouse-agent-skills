@@ -1,3 +1,4 @@
+import {deliveryCheck} from './delivery-check.mjs';
 // A dispatch can span several stable task groups. Notes never count as acceptance.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -105,27 +106,51 @@ export function work(op,args,s,dir,root,save) {
 const paths=output=>output.split('\0').filter(Boolean);
 export function scope(s,file) {
   const main=fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9));
-  const changed=[...paths(git('diff','HEAD','--name-only','--no-renames','-z')),
+  const compare=s.deliveryCheckpoint?.commit&&s.baseSha?s.baseSha:'HEAD';
+  const changed=[...paths(git('diff',compare,'--name-only','--no-renames','-z')),
     ...paths(git('ls-files','--others','--exclude-standard','-z'))].filter(f=>f!==file);
   const files=s.deliveryFiles??[];
-  const mainDirty=paths(git('-C',main,'status','--porcelain','--no-renames','--untracked-files=all','-z')).map(r=>r.slice(3));
-  return {mainDirtyCount:mainDirty.length,mainBranch:git('-C',main,'branch','--show-current').trim(),
-    mainHead:git('-C',main,'rev-parse','HEAD').trim(),overlap:changed.filter(f=>mainDirty.includes(f)),
+  return {...deliveryCheck(main,s,s.requireDelivery||s.deliveryPolicy==='review'||s.delivery?.authorized===false,changed),
     unlisted:changed.filter(f=>!files.includes(f)&&!s.localConfig?.includes(f)),
     missing:files.filter(f=>!changed.includes(f)),staged:paths(git('diff','--cached','--name-only','--no-renames','-z')).length,
     recordedStep:s.deliveryCheckpoint?.step??null};
 }
 
+// Older builds have counts but no predeclared intent.
+function legacyOutcome(r) {
+  if(!r.exitCode) return 'pass';
+  if(r.reason==='compile') return 'compile-error';
+  if(r.reason==='timeout') return 'timeout';
+  if(r.reason==='dependency') return 'environment';
+  if(r.lastSummary?.[2]>0) return 'test-error';
+  if(r.lastSummary?.[1]>0) return 'assertion-failure';
+  return 'unknown';
+}
+
 // Read-only diagnostics, never a substitute for deliver's locked checks.
 export function facts(s,file,root) {
   const seen=new Set();
-  const builds={runs:0,elapsedMs:0,failed:0,repeated:0,unreadable:0};
+  const builds={dispatches:Object.create(null),classifications:Object.create(null),outcomes:Object.create(null),exceptions:[],runs:0,elapsedMs:0,failed:0,repeated:0,unreadable:0};
   for(const name of fs.readdirSync(root).filter(f=>/^maven-[\da-f-]+\.json$/.test(f))) {
     const src=path.join(root,name);
     try {
       if(!fs.lstatSync(src).isFile()) throw Error();
       const r=JSON.parse(fs.readFileSync(src,'utf8'));
       if(!Number.isSafeInteger(r.elapsedMs)||r.elapsedMs<0||!Number.isInteger(r.exitCode)) throw Error();
+      const outcome=r.diagnostic?.outcome??legacyOutcome(r);
+      const label=r.classification??(r.exitCode?'unknown':'pass');
+      builds.outcomes[outcome]=(builds.outcomes[outcome]??0)+1;
+      builds.classifications[label]=(builds.classifications[label]??0)+1;
+      if(r.exitCode&&label!=='expected-red'||r.unchanged===false||r.intent==='red'&&!r.exitCode)
+        builds.exceptions.push({name,outcome,label});
+      if(r.dispatch){
+        const batch=builds.dispatches[r.dispatch]??={groups:r.groups,runs:0,expectedRed:0,passed:0,attention:0};
+        batch.runs++;
+        if(!r.unchanged||!r.source||!r.fingerprint) batch.attention++;
+        else if(label==='expected-red') batch.expectedRed++;
+        else if(!r.exitCode&&r.lastSummary?.[0]>0&&r.lastSummary.slice(1).every(n=>!n)&&r.xml?.length) batch.passed++;
+        else batch.attention++;
+      }
       builds.runs++;
       builds.elapsedMs+=r.elapsedMs;
       if(r.exitCode) builds.failed++;
@@ -137,6 +162,8 @@ export function facts(s,file,root) {
     } catch { builds.unreadable++; }
   }
   const status=scope(s,file);
+  builds.exceptionCount=builds.exceptions.length;
+  builds.exceptions=builds.exceptions.slice(-8);
   return {...status,branchChanged:status.mainBranch!==s.mainBranch,baseChanged:status.mainHead!==s.baseSha,
     policy:s.deliveryPolicy,blocker:s.blocker??null,builds,closedDispatches:s.workHistory?.length??0,deferredGroups:s.deferredGroups??{},
     pendingNotes:notes(root,s.inFlight),lastDispatch:s.workHistory?.at(-1)??null};
