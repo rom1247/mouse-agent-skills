@@ -10,8 +10,7 @@
  *
  * 约定：
  *   - 结果以 JSON 输出到 stdout，错误输出到 stderr；不提问、不等待输入。
- *   - plan 不写任何文件。apply 只写三样：openspec/config.yaml、openspec/templates/*.md、
- *     记录本次选择的 openspec/bootstrap.json。
+ *   - plan 不写文件。apply 写 OpenSpec 配置、模板、选择记录及兼容的测试适配。
  *   - 退出码：0 成功；1 参数或输入有误；2 配置布局无法自动处理，需要手动合并。
  *
  * 零依赖。Node.js 22.20+（与 OpenSpec CLI 的要求一致）。
@@ -24,7 +23,7 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 export const DEFAULT_ASSETS_DIR = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..', 'assets');
 export const RULE_ARTIFACTS = ['proposal', 'specs', 'design', 'tasks'];
 export const CONFIG_REL = 'openspec/config.yaml';
@@ -1453,6 +1452,17 @@ function main(argv) {
       result = runApply(cli, assets);
     } else {
       result = runVerify(cli, assets);
+    }
+    const adapter = fileURLToPath(new URL('../../test-environment/scripts/project.mjs', import.meta.url));
+    if (fs.existsSync(adapter)) {
+      const child = spawnSync(process.execPath,[adapter,cmd==='verify'?'detect':cmd,cli.project],
+        {encoding:'utf8',windowsHide:true});
+      result.testEnvironment = child.stdout?.trim() ? JSON.parse(child.stdout) :
+        {status:'REVIEW_REQUIRED',reason:'adapter-failed'};
+      if (cmd==='apply') {
+        result.written.push(...(result.testEnvironment.written ?? []));
+        if (child.status!==0) result.ok=false;
+      }
     }
   } catch (e) {
     if (e instanceof CliError) {

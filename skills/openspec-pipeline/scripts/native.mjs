@@ -12,6 +12,7 @@ import {prepare,prove,requireEvidence} from './acceptance.mjs';
 import {schedule} from './schedule.mjs';
 import {publish} from './context.mjs';
 import {metrics} from './metrics.mjs';
+import {setup,embedded,guidance} from './setup.mjs';
 import {impact,validateMap} from './behavior.mjs';
 import {cleanupEnvironment,environment,maven} from './maven.mjs';
 
@@ -131,10 +132,14 @@ function main(op,name,arg,...extra) {
     return environment(arg);
   }
   if(op==='impact') return impact(s);
-  if(['behaviors','cold-check','criteria','prove','schedule','session','ruling'].includes(op)){
+  if(['setup','check-setup','behaviors','cold-check','criteria','prove','schedule','session','ruling'].includes(op)){
     if(s.phase==='COMPLETED'||!arg||extra.length||fs.realpathSync(s.worktreePath)!==fs.realpathSync('.')) refuse('invalid-update');
     const input=()=>JSON.parse((arg==='-'?fs.readFileSync(0,'utf8'):arg).replace(/^\uFEFF/,''));
     let result;
+    if(op==='setup'||op==='check-setup'){
+      result=setup(s,dir,arg==='tasks'?embedded(dir):input());
+      if(op==='check-setup') return result;
+    }
     if(op==='behaviors'){
       if(s.inFlight||s.deliveryCheckpoint) refuse('frozen-map');
       s.behaviors=validateMap(s,input());
@@ -188,6 +193,9 @@ function main(op,name,arg,...extra) {
     save(file,s);
   });
   if(build) {
+    const host=process.env.PIPELINE_ZCODE_SESSION_ID??process.env.ZCODE_SESSION_ID;
+    if(op==='maven-init'&&host&&s.mode==='idle'&&metrics(s,[host]).totals)
+      s.hostSessionIds=[...new Set([...(s.hostSessionIds??[]),host])];
     let snapshot=fs.readFileSync(file,'utf8');
     return maven(op,arg===undefined?[]:[arg,...extra],s,dir,()=>{
       if(fs.readFileSync(file,'utf8')!==snapshot) refuse('state-changed');
@@ -216,7 +224,7 @@ function main(op,name,arg,...extra) {
       if(!/^(start|batch|stage|decision|test|pause|resume|finish)$/.test(arg??'')) refuse('event-type');
       if(['pause','finish'].includes(arg)) cleanupEnvironment(path.dirname(db));
       const record={at:now,kind:arg,mode:s.mode,phase:s.phase,status:s.executionStatus,accepted:completed.length,
-        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,runId:s.runId,version:'4.4.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
+        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,runId:s.runId,version:'4.6.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
       for(const k of ['elapsedMs','passed','failed','baseline','inputTokens','outputTokens','mavenMs','mavenRuns'])
         if(Number.isSafeInteger(s.metrics?.[k])&&s.metrics[k]>=0) record[k]=s.metrics[k];
       if(s.runId&&arg==='finish'&&stat(log)&&regular(log).toString().split(/\r?\n/).filter(Boolean).some(line=>{
@@ -263,4 +271,8 @@ function guarded(op,name,...args){
   });
 }
 try { console.log(JSON.stringify(guarded(...process.argv.slice(2)))); }
-catch(e) { console.log(JSON.stringify({error:e instanceof Refusal?e.message:'native-failed'}));process.exitCode=1; }
+catch(e) {
+  const error=e instanceof Refusal?e.message:e instanceof SyntaxError?'invalid-json':'native-failed';
+  console.log(JSON.stringify({error,...guidance(process.argv[2],error)}));
+  process.exitCode=1;
+}

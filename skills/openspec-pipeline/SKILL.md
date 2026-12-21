@@ -4,12 +4,14 @@ description: 使用 openspec-pipeline 跑完整流水线、在 Codex 普通会�
 license: MIT
 metadata:
   author: yyl
-  version: "4.4.0"
+  version: "4.6.0"
 ---
 
 # OpenSpec Pipeline
 
 ## 入口与默认策略
+
+Maven 预检返回 testEnvironment。READY 可使用已登记的定向测试，AUTO_ADAPTABLE 表示项目可通过 Bootstrap 或 test-environment 的 apply 初始化。已冻结的业务变更保持原范围，缺少适配时走冷路径并在报告中说明。遇到技能错误记录命令、版本和原因，业务任务中不自行修改全局技能。
 
 只准备规格和对账用 `openspec-pre-apply`，默认隔离，原地加 `--in-place`。显式指定 `--pause-after-spec` 时沿用本文的隔离和断点流程。
 
@@ -91,7 +93,7 @@ metadata:
 1. 用户指定或用 `openspec list --json` 唯一定位 change。不能唯一定位则列出候选并结束。先做只读预检。只查状态到此为止。
 2. 检查已确认决策和前置规格。**`preApply: true` 优先走[文档断点交接](references/zcode-desktop.md#文档断点交接)**，不得初始化 INIT 或照搬主目录状态。其余新建时先按下文 2.0 建树并同步产物，再在树内初始化 INIT，保存目标分支与基线。所有宿主执行 2.0 仅一次。已有断点按预检恢复，不能重新初始化、丢失历史修复轮数或覆盖其他写入者。
 3. 在树内先执行 `node S/native.mjs facts NAME` 提前记录主区交付阻塞和重叠路径。仅交付受阻时仍可隔离开发，禁止自动清理或改基线。检查并自动准备依赖，按 [上下文与测试](references/context.md) 建立索引、变更摘要和测试基线。每次启动记录模式、来源、交付策略和运行状态，展示启动卡。闲时记录耗时，不估算截止时间、不因窗口提前停工。
-4. **Maven 项目**在第 3 步建立测试基线前执行[构建预检与复跑](references/maven.md)。每次启动和恢复都运行 `node S/native.mjs maven-init NAME`，所有批次、修复、复验及回归任务包统一传入 `node S/native.mjs maven-brief NAME test -Dtest=类名` 和相同工具链。先核验中断现场的历史报告，防止新构建覆盖证据。环境失败只按协议恢复，禁止反复裸跑 mvn。
+4. **Maven 项目**在第 3 步建立测试基线前执行[构建预检与复跑](references/maven.md)。每次启动和恢复都运行 `node S/native.mjs maven-init NAME`，已映射的行为优先按 begin.verification 调用 verify-behavior。未映射测试使用 `node S/native.mjs maven-brief NAME test -Dtest=类名`，保留相同工具链和最终冷全量。先核验中断现场的历史报告，防止新构建覆盖证据。环境失败只按协议恢复，禁止反复裸跑 mvn。
 
 ## Stage 1：收口 → 规格产物 → 上游对账（最多 2 轮修复）
 
@@ -129,7 +131,7 @@ metadata:
 
 ### 2.1 一次派发，多个检查点
 
-先读 [调度与验收](references/context.md)。主代理按共享业务目标和文件合并相邻工作，保留稳定的 batches 映射。一次派发可包含多个批号。主代理先按协议用 `criteria` 登记来源与公共条件，`schedule` 取得按关联性合并的建议，按 `begin → note（逐组）→ prove（按条件）→ checkpoint` 执行。子代理用 note 留证，子代理停止写入后主代理复核。begin 返回参考符号和行区间，优先定向读取。每次派发前结合上次实际耗时、重复访问和未完依赖重新判断能否合并。不要按任务数、设计档位、章节或闲时窗口切割。
+先读 [调度与验收](references/context.md)。主代理按共享业务目标和文件合并相邻工作，保留稳定的 batches 映射。一次派发可包含多个批号。优先读取预填的[行为计划](references/setup.md)。已登记时复用，缺少计划才分别用 criteria、schedule、behaviors 登记，按 `begin → note（逐组）→ prove（按条件）→ checkpoint` 执行。子代理用 note 留证，子代理停止写入后主代理复核。begin 返回参考符号和行区间，优先定向读取。每次派发前结合上次实际耗时、重复访问和未完依赖重新判断能否合并。不要按任务数、设计档位、章节或闲时窗口切割。
 
 - 子代理在 worktreePath 内加载 openspec-apply-change，限定 changeName、授权任务组、规则、上下文增量和必要验证。完成一组即留证并继续下一组。涉及多个交付物的任务逐项核实后再勾选。不得扩展业务、删测或自行豁免。
 - 主代理复核本次 diff、验收映射和真实证据后确认检查点。环境自愈失败按任务记录 envBlockedTasks，仅推进无依赖工作。业务歧义保存 resumePhase、blocker 并 ABORTED。子代理异常先 reconcile，只有未验部分可重试一次，仍失败则 ABORTED。已用重试和修复轮次跨会话保留。
@@ -172,7 +174,7 @@ metadata:
 
 ### 5.1 交付报告落盘（必执行，无论完成/暂停/中止）
 
-有有效目标树时先取 facts 实况。写入 `openspec/changes/<name>/pipeline-report.md`，以下内容按适用项简写，复用已有证据路径与汇总，避免复制任务表和日志。报告公共条件编号与证据、派发合并或拆分理由、索引复用与未命中、活动时间、挂起、Maven 原始分类与复核结论、累计耗时、未覆盖风险。对超出同类目标的部分，给出最大的可核实耗时来源和下次可合并的操作。
+有有效目标树时先取 facts 和 metrics 实况。交付前只记截止当前的事实，合回和回收未发生时标待执行。归档完成后在主区运行 `node S/finalize.mjs summary RUN_ID` 补充机器终态，主代理与子代理分别列出，缺失项保留未知。写入 `openspec/changes/<name>/pipeline-report.md`，以下内容按适用项简写，复用已有证据路径与汇总，避免复制任务表和日志。报告公共条件编号与证据、派发合并或拆分理由、索引复用与未命中、活动时间、挂起、Maven 原始分类与复核结论、累计耗时、未覆盖风险。对超出同类目标的部分，给出最大的可核实耗时来源和下次可合并的操作。
 1. **执行概览（自包含）**：change 名 + 一句话需求说明、最终状态、Git/合回状态、轮次统计
 2. **规格产物与上游对账**：产物清单 + 判级 + `validate --strict` + 对账每轮计数与放行项
 3. **分批实施进度**：`x/N` 任务组 + 挂起清单（环境类 / 歧义类分列）

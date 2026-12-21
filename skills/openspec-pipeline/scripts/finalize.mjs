@@ -6,6 +6,7 @@ import {git,hash,refuse,Refusal} from './workspace.mjs';
 import {withDeliveryLock} from './delivery.mjs';
 import {inspect} from './desktop.mjs';
 import {archive,collect,verifyArchive} from './archive.mjs';
+import {metrics,confirmedSessions} from './metrics.mjs';
 import {read,regular,stat,real,branchIdentity,common,registry,home,load,saveRun,createTree,owned,checkState,exclusive,merged,statePath,directory} from './runs.mjs';
 
 const split=s=>s.split('\0').filter(Boolean);
@@ -140,7 +141,7 @@ function event(r,kind){
   })) return;
   const s=kind==='finish'?read(statePath(r)):{};
   const total=s.batches?Object.values(s.batches).flat().length:undefined;
-  fs.appendFileSync(f,JSON.stringify({runId:r.runId,kind,base:r.base,at:Date.now(),version:'4.4.0',
+  fs.appendFileSync(f,JSON.stringify({runId:r.runId,kind,base:r.base,at:Date.now(),version:'4.6.0',
     phase:'COMPLETED',status:'FINISHED',mode:s.mode,runStatus:'COMPLETED',deliveryStatus:'MERGED',
     accepted:total,checked:total,total,cleanupStatus:kind==='cleanup'?'CLEANED':r.cleanupStatus})+'\n');
 }
@@ -245,7 +246,7 @@ function plan(r){
   }catch(e){return {...result,blocker:reason(e)};}
 }
 export function main(op,id,flag,...extra){
-  if(process.env.PIPELINE_RUNNING||extra.length||flag!==undefined&&(flag!=='--keep-worktree'||!['create','deliver'].includes(op))) refuse('usage');
+  if(process.env.PIPELINE_RUNNING||op!=='summary'&&(extra.length||flag!==undefined&&(flag!=='--keep-worktree'||!['create','deliver'].includes(op)))) refuse('usage');
   if(real('.')!==real(trees()[0].root)) refuse('primary-required');
   if(op==='audit'&&!id) return audit();
   if(op==='create') return view(createTree(inspect(id,'normal'),id,Boolean(flag)));
@@ -254,6 +255,17 @@ export function main(op,id,flag,...extra){
   if(op==='status') return view(r);
   if(op==='plan') return plan(r);
   if(op==='report') return verifyArchive(r);
+  if(op==='summary'){
+    const {report}=verifyArchive(r);
+    const ids=flag?[flag,...extra]:confirmedSessions(report.host?.confirmed);
+    const usage=ids.length?metrics({mode:'idle',changeName:r.name,baseSha:r.base,runId:id,
+      mergedCommit:r.commit,requireOverlap:true},ids):null;
+    if(flag&&usage?.reason) refuse(usage.reason);
+    const {sessions,phases,coding,...host}=usage??{};
+    return {runId:id,commit:r.commit,deliveryStatus:r.deliveryStatus,cleanupStatus:r.cleanupStatus,
+      counts:report.counts,mavenMs:report.mavenMs,failed:report.failed,
+      host:usage?.totals?host:{...report.host,confirmed:undefined,totals:report.metrics,snapshot:true,refreshError:usage?.reason}};
+  }
   if(!['deliver','resume'].includes(op)) refuse('usage');
   if(flag&&r.step!=='created'){
     return exclusive(id,x=>{

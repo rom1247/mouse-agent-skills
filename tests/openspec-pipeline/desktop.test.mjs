@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {guidance} from '../../skills/openspec-pipeline/scripts/setup.mjs';
 
 const scripts = fileURLToPath(new URL('../../skills/openspec-pipeline/scripts/',import.meta.url));
 
@@ -37,6 +38,26 @@ function fixture(t) {
   const inspect = (...args)=>run(main,'desktop','sample',...args);
   return {main,work,git,dir,state,save,create,run,inspect};
 }
+
+test('setup checks a tasks bundle before atomically registering the three maps',t=>{
+  const f=fixture(t);
+  f.state.batches={B1:['1.1']};
+  f.create();
+  const invoke=(op,arg)=>f.run(f.work,'native',op,'sample',arg);
+  const bundle=invoke('setup','{}').example;
+  const state=()=>JSON.parse(fs.readFileSync(path.join(f.dir,'workflow-state.json')));
+  fs.writeFileSync(path.join(f.dir,'tasks.md'),'AC-DB-01\n~~~pipeline-json\n'+JSON.stringify(bundle)+'\n~~~\n');
+  assert.deepEqual(invoke('check-setup','tasks').registered,['create']);
+  assert.deepEqual(state(),f.state);
+  assert.equal(invoke('setup',JSON.stringify({...bundle,schedule:{}})).field,'schedule');
+  assert.deepEqual(state(),f.state);
+  assert.deepEqual(invoke('setup','tasks').withoutRed,[]);
+  assert.deepEqual(state().behaviors,bundle.behaviors);
+  assert.deepEqual(state().routing,bundle.schedule);
+  assert.equal(state().acceptance.items.length,1);
+  fs.writeFileSync(path.join(f.work,'pom.xml'),'<project/>');
+  assert.equal(f.run(f.work,'native','maven-brief','sample','test','--intent=red').error,'misplaced-build-option');
+});
 
 test('preflight discovers the linked worktree from either session without changing it', t=>{
   const f = fixture(t);
@@ -552,8 +573,13 @@ test('4.1 default preparation seals isolated documents and resumes idle without 
   const docs=reviewed(t);
   fs.cpSync(docs.source,path.join(root,'openspec/changes/sample'),{recursive:true});
   const run=(...args)=>f.run(root,'pre-apply',args[0],'sample',...args.slice(1));
+  const bundle=guidance('setup','incomplete-setup').example;
+  fs.appendFileSync(path.join(root,'openspec/changes/sample/tasks.md'),'\n~~~pipeline-json\n'+JSON.stringify(bundle)+'\n~~~\n');
   const {digest}=run('snapshot');
   assert.equal(run('seal',digest,'1').phase,'REVIEW_PASSED');
+  const state=JSON.parse(fs.readFileSync(path.join(root,'openspec/changes/sample/workflow-state.json')));
+  assert.deepEqual(state.behaviors,bundle.behaviors);
+  assert.deepEqual(state.routing,bundle.schedule);
   assert.equal(f.inspect('idle').action,'apply');
   assert.equal(f.git('-C',f.main,'status','--porcelain'),'');
   fs.appendFileSync(path.join(root,'openspec/changes/sample/tasks.md'),'changed');
@@ -740,6 +766,17 @@ test('4.2 course receipt totals keep all exceptions, exclude history and retain 
   const r={receipt:'maven-10.json',retest:'maven-50.json',reason:'test timestamp cast fixed'};
   assert.equal(run('ruling',JSON.stringify(r)).recorded,r.receipt);
   assert.equal(run('facts').builds.unresolved,11);
+  function setRows(name,method,failures){
+    const file=path.join(root,name);
+    const receipt=JSON.parse(fs.readFileSync(file));
+    receipt.rows={[method]:{total:2,errors:0,failures,skipped:0}};
+    fs.writeFileSync(file,JSON.stringify(receipt));
+  }
+  setRows(r.receipt,'app.Test#target',1);
+  setRows(r.retest,'app.Test#other',0);
+  assert.equal(run('ruling',JSON.stringify(r)).error,'invalid-retest');
+  setRows(r.retest,'app.Test#target',0);
+  assert.equal(run('ruling',JSON.stringify(r)).recorded,r.receipt);
 });
 
 import {DatabaseSync} from 'node:sqlite';
@@ -776,6 +813,8 @@ test('4.2 confirmed idle sessions deduplicate, exclude titles and measure real c
   assert.equal(usage.wallMs,290);
   assert.equal(usage.totals.modelMs,84);
   assert.equal(usage.totals.requests,2);
+  assert.equal(usage.roles.main.uncached,20);
+  assert.equal(usage.roles.child.requests,1);
   assert.equal(usage.coding.matchedReads,2);
   assert.equal(usage.coding.repeatedLineChars,10);
 });

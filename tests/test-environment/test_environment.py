@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import shutil
 import unittest
 from unittest.mock import patch
 
@@ -34,6 +35,26 @@ class EnvironmentTest(unittest.TestCase):
         self.manager.file.write_text(json.dumps(dict(id="a"*24, owner="wrong")))
         with self.assertRaisesRegex(mod.Blocked, "ownership"):
             self.manager.load()
+
+    @unittest.skipUnless(os.getenv("PIPELINE_SPRING_TEST") == "1", "requires cached Maven dependencies and Docker")
+    def test_spring_leases(self):
+        shutil.copytree(file.parents[3] / "tests/fixtures/spring-lease", ".", dirs_exist_ok=True)
+        script = file.with_name("project.mjs")
+        for op in ("apply", "verify"):
+            data = json.loads(subprocess.check_output(["node", str(script), op, "."]))
+            self.assertEqual(data["status"], "READY")
+        env = self.manager
+        mvn = [shutil.which("mvn"), "-o", "test"]
+        with env.locked():
+            try:
+                ports, evidence = env.prepare(mod.images())
+                for _ in range(2):
+                    with env.lease(ports, evidence) as extra:
+                        subprocess.run(mvn, env={**os.environ, **extra}, check=True, timeout=150)
+                    self.assertTrue(evidence["released"])
+            finally:
+                env.cleanup()
+        subprocess.run(mvn, check=True, timeout=150)
 
     def test_process_death_releases_lock(self):
         script = ("import os,sys; sys.path.insert(0,sys.argv[1]); import environment as e; "

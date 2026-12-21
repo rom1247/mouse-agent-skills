@@ -27,7 +27,9 @@
 - **design 分级**。收口时判小 / 中 / 大，design 按级别套 `design-small.md`、`design-medium.md`、`design-large.md`。
 - **自动化不越过人**。`openspec-pipeline` 所有完整流程默认在门禁通过时本地安全快进，`--no-merge` 保留成果。业务拍板和当前变更归档留给人，已完成且确有依赖的前置变更按规则处理。需要时加 `--pause-after-spec`，在规格阶段后停下来等确认。
 
-## Pipeline 4.4
+## Pipeline 4.6
+
+[4.6 行为预填、统计和 Redis 验证](docs/openspec-pipeline-4.6-validation.md) · [4.5 首轮方案与实测](docs/openspec-pipeline-4.5-design.md)。同根安装 Bootstrap 2.1、Pipeline 4.6、test-environment 1.2。Bootstrap plan 自动探测中间件，apply 为兼容项目初始化测试环境。已有项目也可独立运行 `node skills/test-environment/scripts/project.mjs plan <项目目录>`，确认范围后用 apply，再用 verify 检查。
 
 新建的原生工作树支持[合回后自动归档和回收](skills/openspec-pipeline/references/zcode-desktop.md#44-原生工作树回收)。从 Git 主区执行 `node S/finalize.mjs audit` 只读盘点。合回后保留开发树用 `--keep-worktree`。旧任务、外部树和独立 CLI 不自动删除。
 
@@ -37,7 +39,7 @@
 
 推荐先运行 `$openspec-pre-apply sample`，随后用 `$openspec-pipeline sample` 接力。ZCode 闲时队列使用 `$openspec-pipeline sample --mode idle`。主区若有未提交修改，预检列出重叠和其他阻塞，保留原件。阶段达标与合回状态分别展示。Maven 原生任务使用精简回执和失败诊断。公共条件、按提交复用的符号索引及连续派发见[4.2 升级方案](docs/openspec-pipeline-4.2-design.md)和[操作协议](skills/openspec-pipeline/references/context.md)。
 
-原生执行采用**一次派发、多个检查点**。项目设计模板、实施复杂度和验证风险分别判定。配套的 `openspec-finalize-explore`、`openspec-ff-plan`、`openspec-review-artifacts` 均为 2.0，`openspec-pre-apply` 为 2.1。除默认准备位置改变外沿用原有命令，3.x 已审文档、已验批号和进行中断点不重建。
+原生执行采用**一次派发、多个检查点**。项目设计模板、实施复杂度和验证风险分别判定。配套的 `openspec-finalize-explore`、`openspec-ff-plan`、`openspec-review-artifacts` 均为 2.0，`openspec-pre-apply` 为 2.2。除默认准备位置改变外沿用原有命令，3.x 已审文档、已验批号和进行中断点不重建。
 
 - 共享代码、调用链和测试夹具由同一代理连续修改。一个开发任务可覆盖多个验收场景。项目要求每红一例时，保留逐例红绿重构，减少上下文切换。安全、并发、事务、迁移继续独立复验。
 - [原生检查点](skills/openspec-pipeline/references/context.md)用 `begin` 记录派发，`note` 保存可恢复的阶段证据，主代理复核后用 `checkpoint` 收口。`facts` 从实际 Git 和回执读取交付阻塞、暂存数量与构建成本。`maven-check` 只提供复用候选。
@@ -82,7 +84,7 @@
 
 ## Maven 项目
 
-将 `maven-mirror-switch` 2.0 和 `openspec-pipeline` 4.4 安装在同一技能根目录。系统 Maven 3.9.x 与 Python 3.9+，按项目设置 JDK。用 `$maven-mirror-switch status` 查看配置，`doctor` 检查示例路由和 Nexus。手动 `home` 默认离线，`restore` 只撤销未被改动的托管配置。[原生 Stage 0](skills/openspec-pipeline/references/maven.md) 先验证离线编译，后续批次复用环境并保存测试回执。自动运行不修改全局设置或 IDE。
+将 `maven-mirror-switch` 2.0 和 `openspec-pipeline` 4.6 安装在同一技能根目录。系统 Maven 3.9.x 与 Python 3.9+，按项目设置 JDK。用 `$maven-mirror-switch status` 查看配置，`doctor` 检查示例路由和 Nexus。手动 `home` 默认离线，`restore` 只撤销未被改动的托管配置。[原生 Stage 0](skills/openspec-pipeline/references/maven.md) 先验证离线编译，后续批次复用环境并保存测试回执。自动运行不修改全局设置或 IDE。
 
 运行 `python -B tests/maven-mirror-switch/test_maven.py` 验证配置保护、切换回滚和限次恢复。
 
@@ -262,7 +264,7 @@ git -C "$HOME/mouse-agent-skills" pull      # 换成你的克隆位置，然后�
 
 ## 装完之后：给项目配分级工作流
 
-Bootstrap 2.0 兼容 Pipeline 4.1 至 4.4。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 warnings，已生成的任务保持原样。
+Bootstrap 2.1 兼容 Pipeline 4.1 至 4.6。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 warnings，已生成的任务保持原样。
 
 技能是用户级的，但生成 design 时读的是**项目里** `openspec/config.yaml` 的 rules。所以每个要用这套流程的项目，还要做一次项目级配置。在项目里开一个会话，说「初始化 openspec」或「把这个项目也配上」，会触发 `openspec-bootstrap`。它按项目状态决定怎么做：
 

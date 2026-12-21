@@ -4,14 +4,14 @@ description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 op
 license: MIT
 metadata:
   author: yyl
-  version: "2.0.0"
+  version: "2.1.0"
 ---
 
 # OpenSpec Bootstrap
 
 需要 OpenSpec CLI（按 2.2.0 验证）和 Node.js 22.20+。
 
-把 OpenSpec 纪律配置装进目标项目。只写三样：`openspec/config.yaml`、`openspec/templates/` 下的三级 design 模板、记录本次选择的 `openspec/bootstrap.json`。
+把 OpenSpec 纪律配置装进目标项目，管理 `openspec/config.yaml`、`openspec/templates/` 和 `openspec/bootstrap.json`。同目录安装 test-environment 1.1 时，detect 和 plan 还会返回 testEnvironment。apply 自动适配已识别的 Spring Boot 测试基类及兼容夹具，生成 test-environment.json。仅需调整规则时用定向编辑保留项目其他文件。
 
 流程只有一份。技术栈的差异都在数据包里（`assets/stacks/`），不用为不同语言改流程；确定性操作交给脚本，agent 只负责判断和沟通。
 
@@ -112,6 +112,6 @@ node "S/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名
 
 ## 边界
 
-- 只写上面三样，不改项目其他文件；不迁移已有的 change 和 specs，不动 `openspec config profile`
+- 只改上述托管文件及计划内的测试适配。列明 testEnvironment.changes、excluded 和 reason。READY 表示结构已就绪，按 test-environment 的步骤另验定向复用与冷全量。REVIEW_REQUIRED 或 UNSUPPORTED 时不强制启用。已有 change 和 specs 保持原样，不动 `openspec config profile`。
 - 技术栈、profile、选装模块、是否覆盖，都由用户或探测决定；`--replace` 必须有用户的明确要求
 - 项目的 AGENTS.md（分层规范、红线）是独立工作，本技能不生成

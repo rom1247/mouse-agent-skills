@@ -13,6 +13,13 @@ const helper=fileURLToPath(new URL('../../maven-mirror-switch/scripts/maven.py',
 const manager=fileURLToPath(new URL('../../test-environment/scripts/environment.py', import.meta.url));
 const python=process.platform==='win32'?'python':'python3';
 const marker='test-environment.json';
+function inspectProject(){
+  const script=fileURLToPath(new URL('../../test-environment/scripts/project.mjs',import.meta.url));
+  if(!fs.existsSync(script)) return {status:'UNSUPPORTED',reason:'missing-project-adapter'};
+  const result=spawnSync(process.execPath,[script,'detect','.'],{encoding:'utf8',windowsHide:true});
+  if(result.status!==0) return {status:'REVIEW_REQUIRED',reason:'adapter-failed'};
+  return JSON.parse(result.stdout);
+}
 export function environment(op){
   if(!['detect','prepare','status','recover','cleanup'].includes(op)) refuse('usage');
   if(!fs.existsSync(manager)) refuse('install-test-environment');
@@ -28,6 +35,7 @@ function useLease(args,selection){
   if(!fs.existsSync(marker)||selection?.cold||!args.includes('test')) return false;
   if(fs.realpathSync(marker)!==path.resolve(marker)) refuse('invalid-adapter');
   const config=JSON.parse(fs.readFileSync(marker,'utf8').replace(/^\uFEFF/,''));
+  if(config.adapter && inspectProject().status!=='READY') return false;
   const filters=args.filter(a=>a.startsWith('-Dtest='));
   if(filters.length!==1) return false;
   const classes=filters[0].slice(7).split(',').map(c=>c.split('#')[0].split('.').at(-1));
@@ -116,6 +124,7 @@ export function maven(op,args,s,dir,persist) {
   if(op==='maven-brief'){
     if(args[0]?.startsWith('--intent=')) intent=args.shift().slice(9);
     if(args[0]?.startsWith('--expect=')) expected=args.shift().slice(9);
+    if(args.some(a=>/^--(intent|expect)=/.test(a))) refuse('misplaced-build-option');
     if(!['unknown','red','green','mutation','regression'].includes(intent)||expected&&intent!=='red') refuse('usage');
   }
   if(op==='maven-init') {
@@ -125,7 +134,7 @@ export function maven(op,args,s,dir,persist) {
     const env=invoke(['auto',...args],prefix+'.log');
     s.buildEnvironment={...env,checkedAt:Date.now()};
     persist();
-    return env;
+    return {...env,testEnvironment:inspectProject()};
   }
   const env=s.buildEnvironment;
   if((!env?.offlineVerified&&env?.reason!=='compile')||!(/^[a-f0-9]{64}$/.test(env.fingerprint))) refuse('maven-preflight-required');

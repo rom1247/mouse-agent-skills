@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { inspect, fingerprint } from './desktop.mjs';
 import { git, hash, refuse, Refusal } from './workspace.mjs';
 import { validator } from './pipeline.mjs';
+import {draft,guidance} from './setup.mjs';
+import {checklist} from './work.mjs';
 
 const head = root => git('-C',root,'rev-parse','HEAD').trim();
 const branch = root => git('-C',root,'branch','--show-current').trim();
@@ -106,6 +108,7 @@ function main(op,name,arg,option,...extra) {
   const current=snapshot(root,dir);
   if (!binding) {
     if (!current.complete) refuse('missing-artifacts');
+    const prepared=draft(dir,()=>checklist(dir));
     if (op==='seal' && arg!==current.digest) refuse('review-outdated');
     strict(name);
     if (snapshot(root,dir).digest!==current.digest) refuse('review-outdated');
@@ -117,7 +120,7 @@ function main(op,name,arg,option,...extra) {
         state.baseSha!==current.baseSha||check.deliveryBlockers.some(b=>['BASE_CHANGED','BRANCH_CHANGED','MAIN_OVERLAP'].includes(b.code)))
         refuse('workspace-changed');
       delete state.preparingSpecs;
-      Object.assign(state,{phase:'REVIEW_PASSED',digest:fingerprint(root,dir),updatedAt:Date.now(),
+      Object.assign(state,prepared,{phase:'REVIEW_PASSED',digest:fingerprint(root,dir),updatedAt:Date.now(),
         specCheckpoint:{...current,strict:true},reviewRounds:{artifacts:Number(option),code:0}});
       const tmp=file+'.'+randomUUID();
       fs.writeFileSync(tmp,JSON.stringify(state,null,2)+'\n',{flag:'wx'});
@@ -154,6 +157,7 @@ function main(op,name,arg,option,...extra) {
       fs.readFileSync(source,'utf8')!==raw) refuse('sync-required');
   const phase=reuse ? (pause ? 'SPEC_PAUSED' : 'REVIEW_PASSED') : current.complete ? 'ARTIFACTS_READY' : 'INIT';
   delete state.preApply;
+  if(reuse) Object.assign(state,draft(dir,()=>checklist(dir)));
   Object.assign(state,{phase,pauseAfterSpec:pause,baseSha:current.baseSha,worktreePath:root,worktreeBranch:check.branch,
     mode:check.mode,requireDelivery:check.requireDelivery,deliveryPolicy:check.requireDelivery?'review':'ff-only',
     digest,updatedAt:Date.now(),preApplyReceipt:{...proof,reuse,changed,baseChanged}});
@@ -168,6 +172,8 @@ function main(op,name,arg,option,...extra) {
 try {
   console.log(JSON.stringify(main(...process.argv.slice(2))));
 } catch (e) {
-  console.log(JSON.stringify({error:e instanceof Refusal ? e.message : 'pre-apply-failed'}));
+  const error=e instanceof Refusal ? e.message : 'pre-apply-failed';
+  const help=/setup|batches|behavior|test-map|invalid-red|criteria|schedule|unmapped/.test(error)?guidance('setup',error):{};
+  console.log(JSON.stringify({error,...help}));
   process.exitCode=1;
 }

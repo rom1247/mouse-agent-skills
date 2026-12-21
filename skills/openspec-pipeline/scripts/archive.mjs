@@ -17,7 +17,8 @@ function projectBuild(b){
     environment:{...numeric(b.environment),mode:code(b.environment?.mode),released:b.environment?.released===true,
       started:b.environment?.started===true,migrations:sha(b.environment?.migrations)},
     reports:b.xml?.map(x=>sha(x.hash)),issues:b.verification?.issues?.length,
-    rows:Object.entries(b.rows??{}).map(([method,row])=>({method:hash(method),...numeric(row)})),
+    rows:Object.entries(b.rows??{}).map(([method,row])=>({method:hash(method),...numeric(row),
+      failedRows:Array.isArray(row.failedRows)?row.failedRows.filter(Number.isSafeInteger):undefined})),
     failures:b.diagnostic?.failures?.map(f=>({test:code(f.test),method:code(f.method),exception:code(f.exception)}))};
 }
 // Only structured fields leave the per-worktree Git directory. Do not copy agent prose or raw logs.
@@ -41,12 +42,15 @@ export function collect(r,s,stats={},usage={}){
     .map(e=>Object.fromEntries(Object.entries(pick(e,eventFields)).map(([k,v])=>[k,typeof v==='number'?v:code(v)]))):[];
   const tasks=(s.completedBatches??[]).flatMap(b=>s.batches?.[b]??[]).map(code);
   const timings=stats.builds?.timings;
+  const confirmed=usage.sessions?.filter(x=>x.role==='main'&&s.hostSessionIds?.includes(x.id)).map(x=>hash(x.id))??[];
   const report={name:r.name,runId:r.runId,commit:sha(s.mergedCommit),base:sha(s.baseSha),tasks,
     counts:{tasks:tasks.length,builds:builds.length,logs:logs.length,work:work.length,events:events.length},
     mavenMs:builds.reduce((a,b)=>a+b.elapsedMs,0),failed:builds.filter(b=>b.exitCode).length,
     timings:timings?{...numeric(timings),firstValidation:timings.firstValidation.map(numeric),
       failures:timings.failures.map(numeric)}:null,
     metrics:usage.totals?numeric(usage.totals):null,recorded:numeric(s.metrics),
+    host:{confirmed,source:code(usage.source),reason:code(usage.reason),...numeric(pick(usage,'asOf queueMs wallMs reviewMs deliveryMs uncached cacheRate')),
+      main:numeric(usage.roles?.main),child:numeric(usage.roles?.child)},
     gates:Object.fromEntries(['strict','regression','reviewA','reviewB'].map(k=>[k,sha(s.gates?.[k])])),
     acceptance:s.acceptance?.items?.map(i=>({id:code(i.id),kind:code(i.kind)})),reviews:numeric(s.reviewRounds)};
   for(const item of s.acceptance?.items??[]){

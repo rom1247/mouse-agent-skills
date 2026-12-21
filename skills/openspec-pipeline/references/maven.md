@@ -17,7 +17,9 @@ S 为 openspec-pipeline/scripts 绝对目录。与 maven-mirror-switch 2.0 并�
 
 4.2 使用 facts.builds 的 classifications、intents、outcomes 分开报告原始分类、测试意图和运行结果。history 和 unreadable 单列，maven-init 预检与命令拒绝不计作构建。exceptions 保留所有异常，不可统一解释为负对照。核实失败方法、原因和后续通过回执后由主代理执行 `node S/native.mjs ruling NAME -`，标准输入为 {"receipt":"原回执文件名","reason":"实际原因与复核依据","retest":"后续通过回执文件名"}。核对后续测试确实覆盖原失败点。unresolved 未结项必须解释，实际错误未解决不得放行。复验引用不重复计次。
 
-## 4.3 原生行为验证
+## 原生行为验证
+
+4.6 优先复用 [预填计划](setup.md)。已登记时跳过下方手工登记。部分失败的参数化红相需在新计划 red 中给出 failedRows，例如第二行失败填 [2]。
 
 在任务对账后、begin 前将映射 JSON 通过标准输入交给 `node S/native.mjs behaviors NAME -`。双向核对规格、公共条件、测试方法与数据行。tasks 必须来自当前 batches。只登记确定的方法，未映射部分按原协议补证。
 

@@ -17,7 +17,7 @@
 
 recover-delivery 时只读核对 facts、暂存树、父提交、四门禁和策略。禁止重写已暂存的报告、重新准备基线或创建第二次提交。无阻塞时登记树从主区重跑 `node S/finalize.mjs deliver RUN_ID`，无登记的旧树在目标树重跑 `node S/native.mjs deliver NAME`，脚本在锁内验证 prepared 或 committed，主区已快进时只补终态。无法证明现场一致则保留，报告实际差异。恢复建议仅引用脚本 nextSteps，禁止建议直接 merge 或先在主区提交再直接重试。
 
-ZCode 闲时启动与续跑时，如宿主明确给出本次 ID，执行 `node S/native.mjs session NAME SESSION_ID`，校验通过后自动去重登记到 hostSessionIds。禁按时间或提示词猜测归属。缺 ID 或宿主数据不兼容时记录返回原因，可在结束后显式传入确认过的 ID 只读补查。报告时用 `node S/native.mjs metrics NAME [SESSION_ID ...]`，只读本机任务索引、用量和工具统计。按事件时刻归入最近记录的 phase，阶段缺失时注明估算口径。仅返回聚合数据，未结束时最终墙钟可在结束后复查。未提供、无法核实、非闲时或宿主数据不兼容则标不可用，不推断账单。合回耗时仅在终态且有完成事件时列出。报告标明 asOf 截止时间。modelMs 为累计请求耗时，longestMs 为最长请求。coding 限定派发期间的子代理，matchedReads 仅表示路径重合，repeatedLineChars 按路径、行号与相同文本估算，未定位字符及 Bash 涉及 Java 的输出单列。
+Maven 预检会核验显式环境变量 PIPELINE_ZCODE_SESSION_ID 或 ZCODE_SESSION_ID，不能假定宿主一定提供。归档后在主区执行 `node S/finalize.mjs summary RUN_ID [SESSION_ID ...]`。只按已核验会话摘要刷新，旧档可明确提供 ID，需与运行事件重合。snapshot 表示归档快照，宿主尚未结束时 wallMs 可能为空。ZCode 闲时启动与续跑时，如宿主明确给出本次 ID，执行 `node S/native.mjs session NAME SESSION_ID`，校验通过后自动去重登记到 hostSessionIds。禁按时间或提示词猜测归属。缺 ID 或宿主数据不兼容时记录返回原因，可在结束后显式传入确认过的 ID 只读补查。报告时用 `node S/native.mjs metrics NAME [SESSION_ID ...]`，只读本机任务索引、用量和工具统计。按事件时刻归入最近记录的 phase，阶段缺失时注明估算口径。仅返回聚合数据，未结束时最终墙钟可在结束后复查。未提供、无法核实、非闲时或宿主数据不兼容则标不可用，不推断账单。合回耗时仅在终态且有完成事件时列出。报告标明 asOf 截止时间。modelMs 为累计请求耗时，longestMs 为最长请求。coding 限定派发期间的子代理，matchedReads 仅表示路径重合，repeatedLineChars 按路径、行号与相同文本估算，未定位字符及 Bash 涉及 Java 的输出单列。
 
 ## 文档断点交接
 

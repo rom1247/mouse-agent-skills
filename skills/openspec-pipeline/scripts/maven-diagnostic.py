@@ -41,6 +41,8 @@ def extract(data):
                             for tag in ('failure', 'error'):
                                 for issue in case.findall(tag):
                                     row[tag+'s'] += 1
+                                    if tag == 'failure':
+                                        row.setdefault('failedRows', []).append(row['total'])
                                     kind = issue.get('type', '')[:120]
                                     if kind not in row['exceptions']:
                                         row['exceptions'].append(kind)

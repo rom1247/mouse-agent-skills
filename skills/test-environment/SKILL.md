@@ -1,11 +1,30 @@
 ---
 name: test-environment
-description: 在显式启用的 OpenSpec 原生工作树中为定向 Maven 测试准备、复用、检查和回收 MySQL 或 Redis。
+description: 探测项目中间件、初始化 Spring Boot 测试适配，管理 OpenSpec 原生工作树定向 Maven 测试的 MySQL 或 Redis。
 metadata:
-  version: "1.0.0"
+  version: "1.2.0"
 ---
 
 # 任务级测试环境
+
+## 项目接入
+
+使用 Node.js 22.20+，T 指向本技能 scripts 目录。探测与应用不启动容器，无需已有 OpenSpec 变更。
+
+```bash
+node T/project.mjs detect PROJECT
+node T/project.mjs plan PROJECT
+node T/project.mjs apply PROJECT
+node T/project.mjs verify PROJECT
+```
+
+detect 和 plan 只读，返回构建工具、中间件证据文件、计划修改和排除的测试。apply 仅对 AUTO_ADAPTABLE 写入，重复运行不改已适配文件。verify 只验结构与托管摘要，非 READY 退出 1。适配须在业务范围冻结前完成，随项目一起版本管理。缺少适配时可独立运行 apply，无需重装 OpenSpec。
+
+自动写入支持单模块 Maven、Spring Boot、静态 mysql:8 标准三项数据源、redis:7-alpine 或同基类组合。Redis 限 GenericContainer 的 6379 端口，registerRedisProperties 显式注册 spring.data.redis.host、port 与 app.redis.key-prefix（冷路径 test:）。应用必须将前缀用于实际键。已识别的脚本、订阅、定时消费者、集群配置和不明前缀转人工复核，禁止自动改业务键。只处理已识别的锁观察和时间夹具，独立迁移容器保持冷启动。其他中间件仅探测，未支持的服务组合、自定义生命周期、手写清单和托管基类漂移保留原样。核实 REVIEW_REQUIRED 的原因，禁止覆盖手写配置。已有手动 Redis 接入仍按原协议运行。
+
+先跑已登记测试，检查回执 environment.mode=task、不同 buildId、无额外 MySQL 启动。再清理并跑独立全量，核对 cold-check。无法进行实际测试时单列限制。普通 IDE 和 Maven 无租约时继续原测试路径。
+
+## 运行与回收
 
 在 linked worktree 根目录执行 `node S/native.mjs environment NAME detect`。S 为 openspec-pipeline/scripts 绝对路径。仅支持本地 Docker 和 Compose、已缓存的 mysql:8 或 redis:7-alpine、Python 3.9+。不下载镜像。根目录 test-environment.json 只列已适配的测试。
 

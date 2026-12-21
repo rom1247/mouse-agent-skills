@@ -1,3 +1,4 @@
+import {commands} from './setup.mjs';
 import {status,requireEvidence} from './acceptance.mjs';
 import {dispatchPlan} from './schedule.mjs';
 import {indexProject} from './context.mjs';
@@ -66,7 +67,7 @@ export function work(op,args,s,dir,root,save) {
     s.phase='APPLYING';
     s.executionStatus='RUNNING';
     save();
-    return {...s.inFlight,context,resuming:groups.filter(b=>Object.hasOwn(held,b)).map(b=>held[b])};
+    return {...s.inFlight,context,verification:commands(s,s.inFlight.tasks),resuming:groups.filter(b=>Object.hasOwn(held,b)).map(b=>held[b])};
   }
   const flight=s.inFlight;
   if(current.action!=='reconcile'||s.phase!=='APPLYING'||!flight?.dispatch||
@@ -152,6 +153,7 @@ export function facts(s,file,root) {
   const seen=new Set();
   const current=new Set([...(s.workHistory??[]),s.inFlight].filter(Boolean).map(x=>x.dispatch));
   const passedAt=new Map();
+  const passedRows=new Map(),failedRows=new Map();
   const timings={taskRuns:0,coldRuns:0,starts:0,prepareMs:0,allocateMs:0,releaseMs:0,unreleased:0,
     springStarts:0,springMs:0,mysqlStarts:0,mysqlMs:0,flywayMs:0,wallMs:0,firstValidation:[],failures:[]};
   const timeline=[];
@@ -180,9 +182,11 @@ export function facts(s,file,root) {
       if(r.exitCode===0&&!r.verification?.issues?.length&&r.unchanged&&r.lastSummary?.[0]>0&&r.lastSummary.length===4&&r.lastSummary.slice(1).every(n=>n===0)&&r.xml?.length){
         builds.passedReceipts.push(name);
         passedAt.set(name,r.at);
+        passedRows.set(name,r.rows??{});
       }
       const outcome=r.diagnostic?.outcome??legacyOutcome(r);
       const label=r.classification??(r.exitCode?'unknown':'pass');
+      if(r.exitCode&&r.rows) failedRows.set(name,Object.entries(r.rows).filter(([,row])=>row.failures||row.errors));
       builds.outcomes[outcome]=(builds.outcomes[outcome]??0)+1;
       builds.classifications[label]=(builds.classifications[label]??0)+1;
       if(label==='unverified'||label==='unexpected-pass'||r.exitCode&&label!=='expected-red'||r.unchanged===false||r.intent==='red'&&!r.exitCode)
@@ -222,7 +226,13 @@ export function facts(s,file,root) {
   builds.timings=timings;
   const live=scope(s,file);
   builds.exceptionCount=builds.exceptions.length;
-  for(const x of builds.exceptions) x.resolved=Boolean(x.ruling?.reason&&passedAt.get(x.ruling.retest)>x.at);
+  for(const x of builds.exceptions){
+    const retest=x.ruling?.retest;
+    const rows=passedRows.get(retest);
+    const matches=([method,row])=>rows?.[method]?.total===row.total&&
+      !rows[method].errors&&!rows[method].skipped&&!rows[method].failures;
+    x.resolved=Boolean(x.ruling?.reason&&passedAt.get(retest)>x.at&&(failedRows.get(x.name)??[]).every(matches));
+  }
   builds.unresolved=builds.exceptions.filter(x=>!x.resolved).length;
   const acceptance=status('.',path.dirname(file)+'/',root,s);
   return {...live,branchChanged:live.mainBranch!==s.mainBranch,baseChanged:live.mainHead!==s.baseSha,

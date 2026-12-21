@@ -14,7 +14,7 @@ function sources(root,dir){
   const inputs=['AGENTS.md','CLAUDE.md','openspec/config.yaml',...['tasks','proposal','design','explore'].map(n=>dir+n+'.md')];
   const specs=path.join(root,dir,'specs');
   if(fs.existsSync(specs)){
-    if(fs.realpathSync(specs)!==specs) refuse('invalid-spec-path');
+    if(fs.realpathSync(specs)!==path.resolve(specs)) refuse('invalid-spec-path');
     for(const d of fs.readdirSync(specs).sort()) inputs.push(dir+'specs/'+d+'/spec.md');
   }
   return hash(JSON.stringify(inputs.map(f=>{

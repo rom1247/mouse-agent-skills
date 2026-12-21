@@ -2,7 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
-import {git} from './workspace.mjs';
+import {git,hash} from './workspace.mjs';
+
+export function confirmedSessions(digests){
+  if(!digests?.length) return [];
+  let index;
+  try{
+    index=new DatabaseSync(path.join(os.homedir(),'.zcode/v2/tasks-index.sqlite'),{readOnly:true});
+    const found=new Map();
+    for(const {session_id:id} of index.prepare('SELECT session_id FROM off_peak_tasks WHERE session_id IS NOT NULL').iterate())
+      found.set(hash(id),id);
+    return digests.every(d=>found.has(d))?digests.map(d=>found.get(d)):[];
+  }catch{return [];}
+  finally{index?.close();}
+}
 
 function union(intervals){
   let end=0,total=0;
@@ -82,7 +95,10 @@ export function metrics(state,ids){
       if(!seen.has(id)) return missing;
     }
 
-    const selected=history.filter(e=>e.base===state.baseSha&&intervals.some(([a,b])=>e.at>=a&&e.at<=(b??Date.now())));
+    const selected=history.filter(e=>e.base===state.baseSha&&(!state.runId||e.runId===state.runId)&&
+      intervals.some(([a,b])=>e.at>=a&&e.at<=(b??Date.now())));
+    if(state.requireOverlap && intervals.some(([a,b])=>!selected.some(e=>e.at>=a&&e.at<=(b??Date.now()))))
+      return {...missing,reason:'session-outside-run'};
     const phases=Object.create(null);
     for(const id of seen){
       for(const row of db.prepare("SELECT started_at,input_tokens,cache_read_input_tokens,output_tokens FROM model_usage WHERE session_id=? AND query_source!='session_title'").iterate(id)){
@@ -100,9 +116,21 @@ export function metrics(state,ids){
     };
     totals.modelMs=sessions.reduce((n,x)=>n+x.modelMs,0);
     totals.longestMs=Math.max(...sessions.map(x=>x.longestMs));
-    return {source:'zcode-off-peak',asOf:Date.now(),coding,phases,sessions,totals,uncached:totals.input-totals.cache,
+    return {source:'zcode-off-peak',asOf:Date.now(),coding,phases,sessions,totals,roles:roleTotals(sessions),uncached:totals.input-totals.cache,
       cacheRate:totals.input?totals.cache/totals.input:null,queueMs,wallMs:union(intervals),
       reviewMs:elapsed('CODE_REVIEW_PASSED'),deliveryMs:state.mergedCommit?elapsed('COMPLETED'):null};
   }catch{return missing;}
   finally{db?.close();index?.close();}
+}
+
+export function roleTotals(sessions){
+  const roles={main:{},child:{}};
+  for(const item of sessions){
+    const out=roles[item.role];
+    for(const key of ['requests','input','cache','output','modelMs','retries'])
+      out[key]=(out[key]??0)+(item[key]??0);
+    out.peak=Math.max(out.peak??0,item.peak??0);
+    out.uncached=out.input-out.cache;
+  }
+  return roles;
 }
