@@ -11,7 +11,8 @@ import subprocess
 import sys
 import time
 
-IMAGES = {"mysql": ("mysql:8", 3306), "redis": ("redis:7-alpine", 6379)}
+CATALOG = json.loads(Path(__file__).with_name("images.json").read_text(encoding="utf8"))
+IMAGES = {k: (v["image"], v["port"]) for k, v in CATALOG.items()}
 LABEL = "org.openspec.test.owner"
 MARKER = Path("test-environment.json")
 

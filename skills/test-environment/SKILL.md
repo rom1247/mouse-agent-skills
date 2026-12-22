@@ -2,7 +2,7 @@
 name: test-environment
 description: 探测项目中间件、初始化 Spring Boot 测试适配，管理 OpenSpec 原生工作树定向 Maven 测试的 MySQL 或 Redis。
 metadata:
-  version: "1.2.0"
+  version: "1.3.0"
 ---
 
 # 任务级测试环境
@@ -19,6 +19,10 @@ node T/project.mjs verify PROJECT
 ```
 
 detect 和 plan 只读，返回构建工具、中间件证据文件、计划修改和排除的测试。apply 仅对 AUTO_ADAPTABLE 写入，重复运行不改已适配文件。verify 只验结构与托管摘要，非 READY 退出 1。适配须在业务范围冻结前完成，随项目一起版本管理。缺少适配时可独立运行 apply，无需重装 OpenSpec。
+
+middleware 分开列出 project（构建与应用配置）、development（开发推荐及 Compose 证据）、testing（测试源码和测试配置）。仅测试证据决定适配范围。检查根目录和 docker/ 中的 compose.yml、compose.yaml、docker-compose.yml、docker-compose.yaml。仅静态核对简单 image 字面量，复杂表达式标为未知。版本差异需说明，不能据此修改测试清单。test-services-changed 表示真实测试依赖范围发生变化，核对基类与清单；unmanaged-or-edited 需先核实清单摘要。开发环境由 Bootstrap 2.2 选装。
+
+任务环境与开发生成器共用 scripts/images.json。任务环境仍通过标准输入创建独立 Compose，不读取开发凭据、端口和卷。测试项目无需开发 Compose。
 
 自动写入支持单模块 Maven、Spring Boot、静态 mysql:8 标准三项数据源、redis:7-alpine 或同基类组合。Redis 限 GenericContainer 的 6379 端口，registerRedisProperties 显式注册 spring.data.redis.host、port 与 app.redis.key-prefix（冷路径 test:）。应用必须将前缀用于实际键。已识别的脚本、订阅、定时消费者、集群配置和不明前缀转人工复核，禁止自动改业务键。只处理已识别的锁观察和时间夹具，独立迁移容器保持冷启动。其他中间件仅探测，未支持的服务组合、自定义生命周期、手写清单和托管基类漂移保留原样。核实 REVIEW_REQUIRED 的原因，禁止覆盖手写配置。已有手动 Redis 接入仍按原协议运行。
 

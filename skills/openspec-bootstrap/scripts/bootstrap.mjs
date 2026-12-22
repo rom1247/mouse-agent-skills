@@ -16,6 +16,7 @@
  * 零依赖。Node.js 22.20+（与 OpenSpec CLI 的要求一致）。
  */
 
+import {development} from './development.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -23,7 +24,7 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.1.0';
+export const VERSION = '2.2.0';
 export const DEFAULT_ASSETS_DIR = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..', 'assets');
 export const RULE_ARTIFACTS = ['proposal', 'specs', 'design', 'tasks'];
 export const CONFIG_REL = 'openspec/config.yaml';
@@ -81,8 +82,8 @@ function readText(file) {
 
 function writeFileAtomic(file, text) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, text, 'utf8');
+  const tmp = file+'.tmp-'+crypto.randomUUID();
+  fs.writeFileSync(tmp, text, {encoding:'utf8',flag:'wx'});
   fs.renameSync(tmp, file);
 }
 
@@ -664,6 +665,8 @@ export function parseConfig(text) {
     }
     const key = m[1];
     const value = m[2].trim();
+    if (MANAGED_TOP_KEYS.has(key) && cfg.topKeys.some(t=>t.key===key))
+      cfg.problems.push({scope:'top',line:i+1,message:'重复的顶层配置键 '+key});
     cfg.topKeys.push({ key, line: i });
     if (key === 'schema') {
       cfg.schema = unquote(value);
@@ -836,10 +839,79 @@ export function otherSectionLines(cfg) {
   return out;
 }
 
-/**
- * 把组合结果按键合并进已有配置。返回 blocked=true 表示有本技能需要改动、但脚本看不懂的布局，此时不给出 text。
- */
-export function mergeConfig(cfg, comp, prevManaged) {
+// 用户选择只对同一位置、同一对文本生效。
+const digest = text => crypto.createHash('sha256').update(text).digest('hex');
+
+function ruleDecisions(cli, state) {
+  const rules = cli.choices?.rules ?? [];
+  if (!Array.isArray(rules)) throw new CliError('rules 必须是数组');
+  if (rules.some(r=>!r || typeof r.id!=='string')) throw new CliError('规则决定缺少 id');
+  const pending = new Map(rules.map(r => [r.id,r]));
+  if (pending.size !== rules.length) throw new CliError('重复规则决定');
+  const replacements = cli.replace ? {} : {...state.answers?.replacements};
+  const conflicts = [], resolved = [], saved = cli.replace ? {} : {...state.answers?.decisions};
+  function decide(scope, items, item, managed) {
+    const hit = matchItem(items,item,managed);
+    const id = scope+'/'+item.key;
+    const candidates = items.filter(it => findExisting([it],item.key) ||
+      (item.previousKey && findExisting([it],item.previousKey)));
+    if (candidates.length>1) {
+      conflicts.push({id,reason:'ambiguous',manual:true});
+      return {...hit,action:'blocked'};
+    }
+    if (!['conflict','keep-unmanaged'].includes(hit.action)) {
+      delete saved[id];
+      return hit;
+    }
+    const current = hit.ex.text, proposed = item.text;
+    const currentHash = digest(current), proposedHash = digest(proposed);
+    const previousKey = hit.previous ? item.previousKey : undefined;
+    const choice = pending.get(id) ?? saved[id];
+    if (!choice || choice.currentHash!==currentHash || choice.proposedHash!==proposedHash) {
+      delete saved[id];
+      conflicts.push({id,current,proposed,currentHash,proposedHash,previousKey,reason:hit.action});
+      return hit;
+    }
+    if (pending.has(id)) {
+      const action = choice.choice;
+      if(action==='replace') replacements[id]=true;
+      else delete replacements[id];
+      if (!['keep','merge','replace'].includes(action)) throw new CliError('无效规则选择 '+id);
+      pending.delete(id);
+      delete saved[id];
+      if (action==='merge') {
+        const text = choice.text;
+        if (typeof text!=='string' || !text.includes(item.key) || text!==text.trim()
+            || /[\x00-\x1f\u0085\u2028\u2029]/.test(text) || text===proposed)
+          throw new CliError('合并内容须为包含新键的单行自定义文本 '+id);
+        saved[id]={choice:action,currentHash:digest(text),proposedHash};
+      }
+      if (action==='keep') saved[id]={choice:action,currentHash,proposedHash};
+      if (action!=='keep') {
+        const text=action==='merge'?choice.text:proposed;
+        resolved.push({id,scope,item,text,previousKey,action});
+        return {...hit,action:'update',text};
+      }
+    }
+    return {...hit,action:'retained'};
+  }
+  function validate(config) {
+    if (pending.size) throw new CliError('未知或过期的规则决定，请重新 plan '+[...pending.keys()].join(','));
+    if (!resolved.length) return;
+    if (config.mode!=='merge') throw new CliError('请手动处理配置布局');
+    const parsed = parseConfig(config.content);
+    for(const r of resolved) {
+      const items = r.scope==='context'?parsed.context?.items:parsed.rules?.artifacts[r.scope.slice(6)]?.items;
+      if (!items || items.filter(it=>findExisting([it],r.item.key)).length!==1 ||
+          findExisting(items,r.item.key)?.text!==r.text || (r.previousKey && findExisting(items,r.previousKey)))
+        throw new CliError('无法安全回读规则 '+r.id);
+    }
+  }
+  return {decide,validate,conflicts,saved,replacements};
+}
+
+/** 按键合并，无法安全写入的布局返回 blocked。 */
+export function mergeConfig(cfg, comp, prevManaged, decide = (_, ...args)=>matchItem(...args)) {
   const ops = [];
   const touched = new Set();
   const changes = { context: [], rules: {} };
@@ -847,16 +919,18 @@ export function mergeConfig(cfg, comp, prevManaged) {
 
   const ctxItems = cfg.context && !cfg.context.unmanageable ? cfg.context.items : [];
   const ctxAdd = [];
+  let inlineText;
   for (const item of comp.context) {
-    const { ex, action, previous } = matchItem(ctxItems, item, prevManaged?.context);
+    const { ex, action, previous, text=item.text } = decide("context", ctxItems, item, prevManaged?.context);
     changes.context.push({ key: item.key, action, source: item.source, ...(previous ? { previousKey: item.previousKey } : {}) });
     if (action === 'add') ctxAdd.push(item.text);
     else if (action === 'update') {
       need('context');
-      ops.push({ pos: ex.line, kind: 'edit', count: 1, lines: [`${' '.repeat(ex.indent)}${item.text}`] });
+      if(cfg.context.inline) inlineText=text;
+      else ops.push({ pos: ex.line, kind: 'edit', count: 1, lines: [`${' '.repeat(ex.indent)}${text}`] });
     }
   }
-  if (ctxAdd.length > 0) {
+  if (ctxAdd.length > 0 || inlineText) {
     need('context');
     if (!cfg.context) {
       if (cfg.schemaLine >= 0) {
@@ -866,7 +940,7 @@ export function mergeConfig(cfg, comp, prevManaged) {
       }
     } else if (cfg.context.inline) {
       ops.push({ pos: cfg.context.keyLine, kind: 'edit', count: 1, lines: ['context: |'] });
-      const kept = cfg.context.items.map((it) => it.text).filter(Boolean).map((t) => `  ${t}`);
+      const kept = cfg.context.items.map((it) => inlineText ?? it.text).filter(Boolean).map((t) => `  ${t}`);
       ops.push({ pos: cfg.context.keyLine + 1, kind: 'insert', lines: [...kept, ...ctxAdd.map((t) => `  ${t}`)] });
     } else {
       const indent = ' '.repeat(cfg.context.indent);
@@ -897,12 +971,12 @@ export function mergeConfig(cfg, comp, prevManaged) {
     }
     const add = [];
     for (const item of items) {
-      const { ex, action, previous } = matchItem(existing?.items ?? [], item, prevManaged?.rules?.[art]);
+      const { ex, action, previous, text=item.text } = decide("rules/"+art, existing?.items ?? [], item, prevManaged?.rules?.[art]);
       changes.rules[art].push({ key: item.key, action, source: item.source, ...(previous ? { previousKey: item.previousKey } : {}) });
       if (action === 'add') add.push(item.text);
       else if (action === 'update') {
         need(`rules:${art}`);
-        ops.push({ pos: ex.start, kind: 'edit', count: ex.end - ex.start + 1, lines: [`${' '.repeat(ex.indent)}- ${yamlScalar(item.text)}`] });
+        ops.push({ pos: ex.start, kind: 'edit', count: ex.end - ex.start + 1, lines: [`${' '.repeat(ex.indent)}- ${yamlScalar(text)}`] });
       }
     }
     if (add.length === 0) continue;
@@ -1054,6 +1128,8 @@ function computePlan(cli, assets) {
   const comp = compose(sel, assets);
   const schema = state.config?.schema ?? 'spec-driven';
   if (schema !== 'spec-driven') throw new CliError(`只支持 spec-driven，当前项目的 schema 是 ${schema}`);
+  const dev=development(cli.project,cli.environment?.middleware,cli.choices?.devCompose,state.answers?.devCompose);
+  const decisions = ruleDecisions(cli,state);
   const templates = planTemplates(state, assets, sel, cli.replace);
   const cfg = state.config;
   const eol = cfg?.eol ?? '\n';
@@ -1085,7 +1161,7 @@ function computePlan(cli, assets) {
       changes: fullChanges(),
     };
   } else {
-    const merged = mergeConfig(cfg, comp, state.answers?.managed);
+    const merged = mergeConfig(cfg, comp, state.answers?.managed, decisions.decide);
     if (merged.blocked) {
       config = { mode: 'manual', content: fresh(), problems: merged.problems, items: comp, changes: merged.changes, diff: [] };
     } else {
@@ -1098,6 +1174,7 @@ function computePlan(cli, assets) {
     }
   }
 
+  decisions.validate(config);
   const init = { needed: !state.openspecDirExists, command: null };
   if (init.needed) init.command = initCommand(cli.project, cli.tools);
   const toWrite = templates.filter((t) => t.action === 'write' || t.action === 'update');
@@ -1108,6 +1185,8 @@ function computePlan(cli, assets) {
   ];
   const { content, ...publicConfig } = config;
   const plan = {
+    devCompose: dev.result,
+    conflicts: decisions.conflicts,
     project: cli.project,
     version: VERSION,
     stack: sel.stack,
@@ -1133,13 +1212,13 @@ function computePlan(cli, assets) {
     warnings: [
       ...sel.warnings,
       ...[...config.changes.context, ...Object.values(config.changes.rules).flat()]
-        .filter((c) => c.previousKey && c.action !== 'update')
+        .filter((c) => c.previousKey && !['update','retained'].includes(c.action))
         .map((c) => '保留旧项目规则「' + c.previousKey + '」，未启用「' + c.key + '」。请核对是否与连续实施冲突。'),
       ...templates.filter((t) => t.action === 'conflict').map((t) => `模板 ${t.file} 被项目改过，保留项目版本；要恢复标准版加 --replace`),
-      ...(conflicts.length > 0 ? [`${conflicts.join('、')} 是本技能上次写入、但项目后来改过的条目，已保留项目版本；要恢复标准版加 --replace`] : []),
+      ...(conflicts.length > 0 ? [`${conflicts.join('、')} 是本技能上次写入、但项目后来改过的条目，已保留项目版本，可按 conflicts 逐项选择`] : []),
     ],
   };
-  const priv = { configContent: content, templates, comp, prevManaged: state.answers?.managed ?? null };
+  const priv = { dev, decisions, configContent: content, templates, comp, prevManaged: state.answers?.managed ?? null };
   return { plan, priv };
 }
 
@@ -1182,8 +1261,19 @@ function runApply(cli, assets) {
   if (plan.config.mode === 'manual') {
     throw new CliError(`openspec/config.yaml 的布局无法自动合并，没有写入任何文件。请按 plan 输出的 config.content 手动按键合并。`, 2, plan.config.problems);
   }
-  const written = [];
+  if(plan.devCompose.status==='INVALID') throw new CliError('开发配置校验失败，未写入');
+  const written = cli.written = [];
   const targetOf = (rel) => path.join(cli.project, ...rel.split('/'));
+  function guardDevelopmentFiles() {
+    for(const [file,{before}] of Object.entries(priv.dev.files)) {
+      const target=targetOf(file);
+      const info=fs.lstatSync(target,{throwIfNoEntry:false});
+      const parent=fs.lstatSync(path.dirname(target),{throwIfNoEntry:false});
+      if (parent?.isSymbolicLink() || (info ? !info.isFile() || fs.readFileSync(target,'utf8')!==before : before!==undefined))
+        throw new CliError('开发文件已变化，请重新 plan '+file);
+    }
+  }
+  guardDevelopmentFiles();
   if (plan.config.mode !== 'merge' || plan.config.diff.length > 0) {
     writeFileAtomic(targetOf(CONFIG_REL), priv.configContent);
     written.push(CONFIG_REL);
@@ -1192,6 +1282,11 @@ function runApply(cli, assets) {
     if (t.action !== 'write' && t.action !== 'update') continue;
     writeFileAtomic(targetOf(t.file), t.content);
     written.push(t.file);
+  }
+  guardDevelopmentFiles();
+  for (const [file,{text}] of Object.entries(priv.dev.files)) {
+    writeFileAtomic(targetOf(file),text);
+    written.push(file);
   }
   const after = readState(cli.project);
   const templateHashes = {};
@@ -1210,15 +1305,23 @@ function runApply(cli, assets) {
       options: flatOptions(plan.options),
       language: plan.language,
     },
+    devCompose: priv.dev.record,
+    decisions: priv.decisions.saved,
+    replacements: priv.decisions.replacements,
     managed: computeManaged(after.config, priv.comp, priv.prevManaged),
     templates: templateHashes,
   };
-  writeFileAtomic(targetOf(ANSWERS_REL), `${JSON.stringify(answers, null, 2)}\n`);
-  written.push(ANSWERS_REL);
+  const prior=after.answers;
+  if (!prior || JSON.stringify({...answers,applied_at:prior.applied_at})!==JSON.stringify(prior)) {
+    writeFileAtomic(targetOf(ANSWERS_REL), `${JSON.stringify(answers, null, 2)}\n`);
+    written.push(ANSWERS_REL);
+  }
   return {
     ok: true,
     project: cli.project,
     written,
+    devCompose: plan.devCompose,
+    conflicts: plan.conflicts,
     configMode: plan.config.mode,
     templates: plan.templates.map((t) => ({ file: t.file, action: t.action, reason: t.reason })),
     changes: plan.config.changes,
@@ -1263,16 +1366,23 @@ function runVerify(cli, assets) {
   const comp = compose(sel, assets);
   const missing = [];
   const modified = [];
+  function checkReplacement(scope, items, item) {
+    if(!state.answers.replacements?.[scope+'/'+item.key]) return;
+    const hits=items.filter(it=>findExisting([it],item.key) || (item.previousKey && findExisting([it],item.previousKey)));
+    if(hits.length!==1 || hits[0].text!==item.text) missing.push(scope+' 未准确下发 '+item.key);
+  }
   const cfg = state.config;
   if (!cfg) missing.push(`${CONFIG_REL} 不存在`);
   else {
     for (const item of comp.context) {
+      checkReplacement('context',cfg.context?.items ?? [],item);
       const { ex } = matchItem(cfg.context?.items ?? [], item);
       if (!ex) missing.push(`context 缺少「${item.key}」`);
       else if (ex.text !== item.text) modified.push(`context「${item.key}」`);
     }
     for (const art of RULE_ARTIFACTS) {
       for (const item of comp.rules[art]) {
+        checkReplacement('rules/'+art,cfg.rules?.artifacts[art]?.items ?? [],item);
         const { ex } = matchItem(cfg.rules?.artifacts[art]?.items ?? [], item);
         if (!ex) missing.push(`rules.${art} 缺少「${item.key}」`);
         else if (ex.text !== item.text) modified.push(`rules.${art}「${item.key}」`);
@@ -1322,8 +1432,12 @@ function runVerify(cli, assets) {
       }
       const want = art === 'apply' ? comp.context : comp.rules[art];
       const hay = art === 'apply' ? [String(json.context ?? '')] : (json.rules ?? []).map(String);
-      const lack = want.filter(({ key, previousKey }) => !hay.some((h) =>
-        h.includes(key) || (previousKey && h.includes(previousKey)))).map((it) => it.key);
+      const scope=art==='apply'?'context':'rules/'+art;
+      const lack = want.filter(({key,previousKey,text})=>{
+        if(state.answers.replacements?.[scope+'/'+key])
+          return !hay.some(h=>h.includes(text)) || (previousKey && hay.some(h=>h.includes(previousKey)));
+        return !hay.some(h=>h.includes(key) || (previousKey && h.includes(previousKey)));
+      }).map(it=>it.key);
       delivered.push({ artifact: art, expected: want.length, delivered: want.length - lack.length, lacking: lack });
     }
     if (delivered.length === RULE_ARTIFACTS.length + 1) {
@@ -1341,7 +1455,7 @@ function runVerify(cli, assets) {
 
 // ---------------------------------------------------------------- 命令行
 
-const VALUE_OPTS = new Set(['stack', 'profile', 'modules', 'language', 'assets', 'tools', 'change', 'set']);
+const VALUE_OPTS = new Set(['stack', 'profile', 'modules', 'language', 'assets', 'tools', 'change', 'set', 'decisions']);
 
 export function parseArgs(argv) {
   const opts = { _: [], set: {} };
@@ -1396,13 +1510,14 @@ const HELP = `openspec-bootstrap ${VERSION}：把 OpenSpec 纪律配置装进项
   --modules <a,b>     选装模块，逗号分隔；--modules none 关闭。默认不装
   --set <key=value>   栈选项，如 --set build=gradle，可重复。generic 可用 --set verify_mode=walkthrough
   --language <语言>   产物语言，默认 简体中文
+  --decisions <file>  按 conflicts 逐项选择 keep / replace / merge，可附 devCompose
   --replace           已有自定义配置时整体替换（默认按键增量合并）
   --tools <ids>       仅供拼初始化命令用，默认 agents
 
 输出：JSON 写到 stdout，错误写到 stderr。退出码 0 成功，1 输入有误，2 配置布局需要手动合并。`;
 
 function main(argv) {
-  let result;
+  let result,cli;
   try {
     const [cmd, ...rest] = argv;
     if (!cmd || cmd === '--help' || cmd === '-h' || cmd === 'help') {
@@ -1414,7 +1529,7 @@ function main(argv) {
       return;
     }
     if (!['detect', 'plan', 'apply', 'verify'].includes(cmd)) throw new CliError(`未知命令 ${cmd}；可用：detect、plan、apply、verify`);
-    const cli = parseArgs(rest);
+    cli = parseArgs(rest);
     if (cli.help) {
       process.stdout.write(`${HELP}\n`);
       return;
@@ -1424,8 +1539,20 @@ function main(argv) {
     if (cli._.length > 1) throw new CliError(`只接受一个项目路径，收到 ${cli._.length} 个`);
     cli.project = path.resolve(project);
     if (!fs.existsSync(cli.project) || !fs.statSync(cli.project).isDirectory()) throw new CliError(`项目路径不是目录：${cli.project}`);
+    if (cli.decisions) {
+      if (!['plan','apply'].includes(cmd) || cli.replace) throw new CliError('--decisions 仅用于增量 plan/apply');
+      cli.choices = JSON.parse(readText(cli.decisions));
+      if (!cli.choices || typeof cli.choices !== 'object' || Array.isArray(cli.choices)
+          || Object.keys(cli.choices).some(k=>!['rules','devCompose'].includes(k))) throw new CliError('无效决策文件');
+    }
     cli.tools ??= 'agents';
     const assets = loadAssets(cli.assets ? path.resolve(cli.assets) : DEFAULT_ASSETS_DIR);
+    const adapter = fileURLToPath(new URL('../../test-environment/scripts/project.mjs', import.meta.url));
+    function inspect(op) {
+      const child=spawnSync(process.execPath,[adapter,op,cli.project],{encoding:'utf8',windowsHide:true});
+      return child.stdout?.trim() ? JSON.parse(child.stdout) : {status:'REVIEW_REQUIRED',reason:'adapter-failed'};
+    }
+    if (fs.existsSync(adapter)) cli.environment=inspect(cmd==='apply'?'plan':cmd==='verify'?'detect':cmd);
     if (cmd === 'detect') {
       const state = readState(cli.project);
       const det = detect(cli.project, assets);
@@ -1453,21 +1580,32 @@ function main(argv) {
     } else {
       result = runVerify(cli, assets);
     }
-    const adapter = fileURLToPath(new URL('../../test-environment/scripts/project.mjs', import.meta.url));
-    if (fs.existsSync(adapter)) {
-      const child = spawnSync(process.execPath,[adapter,cmd==='verify'?'detect':cmd,cli.project],
-        {encoding:'utf8',windowsHide:true});
-      result.testEnvironment = child.stdout?.trim() ? JSON.parse(child.stdout) :
-        {status:'REVIEW_REQUIRED',reason:'adapter-failed'};
-      if (cmd==='apply') {
+    if(cmd==='verify' && result.selection) {
+      const preview=computePlan(cli,assets).plan;
+      result.conflicts=preview.conflicts;
+      result.devCompose=preview.devCompose;
+    }
+    result.devCompose ??= development(cli.project,cli.environment?.middleware,null,readState(cli.project).answers?.devCompose).result;
+    if(cli.environment){
+      result.testEnvironment = cli.environment;
+      if(cmd==='apply' && result.devCompose.status==='GENERATE' && cli.environment.status!=='AUTO_ADAPTABLE')
+        result.testEnvironment=inspect('detect');
+      if(cmd==='apply' && cli.environment.status==='AUTO_ADAPTABLE'){
+        result.testEnvironment=inspect('apply');
         result.written.push(...(result.testEnvironment.written ?? []));
-        if (child.status!==0) result.ok=false;
+        if(result.testEnvironment.status!=='READY') result.ok=false;
       }
     }
+    if(result.devCompose.status==='INVALID') result.ok=false;
+    if(cmd==='verify' && ['MODIFIED','UNSAFE'].includes(result.devCompose.status)){
+      result.checks.push({id:'dev-compose',ok:false,detail:result.devCompose.status});
+      result.ok=false;
+    }
   } catch (e) {
-    if (e instanceof CliError) {
+    if(cli?.written?.length) process.stderr.write('已写入 '+cli.written.join(', ')+'，请重新 plan 核对剩余变更。\n');
+    if (e instanceof CliError || e instanceof SyntaxError || /^invalid-dev-/.test(e.message)) {
       process.stderr.write(`错误：${e.message}\n`);
-      process.exitCode = e.code;
+      process.exitCode = e.code ?? 1;
       return;
     }
     if (e?.code === 'ENOENT') {

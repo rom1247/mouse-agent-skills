@@ -118,3 +118,41 @@ test('Redis only, mixed services, unsafe consumers and missing prefix',t=>{
     }
   }
 });
+
+test('development compose never invalidates a mysql lease',t=>{
+  const {root,write}=fixture(t);
+  const data='services:\n  redis:\n    image: redis:7-alpine\n  queue:\n    image: rabbitmq:3\n';
+  write('compose.yml',data);
+  assert.equal(project(root).status,'AUTO_ADAPTABLE');
+  project(root,'apply');
+  write('docker/docker-compose.yml','services:\n  db:\n    image: mysql:8.4\n');
+  const r=project(root,'verify');
+  assert.equal(r.status,'READY');
+  assert.deepEqual(r.middleware.testing,['mysql']);
+  assert.equal(r.middleware.compose.length,2);
+  assert.equal(r.middleware.compose[1].images.mysql,'mismatch');
+  assert.deepEqual(project(root,'apply').changes,[]);
+});
+
+test('distinguish changed test requirements from application-only evidence and marker edits',t=>{
+  const {root,write}=fixture(t);
+  project(root,'apply');
+  write('src/main/resources/application.yml','spring.data.redis.host: localhost');
+  const r=project(root);
+  assert.equal(r.status,'READY');
+  assert.deepEqual(r.middleware.project,['redis']);
+  assert.deepEqual(r.middleware.testing,['mysql']);
+  write('src/test/resources/application-test.yml','spring.data.redis.host: localhost');
+  assert.equal(project(root).reason,'test-services-changed');
+});
+
+test('ignore symlinked development config without disabling the project adapter',t=>{
+  const {root}=fixture(t);
+  const other=fs.mkdtempSync(path.join(os.tmpdir(),'external-compose-'));
+  t.after(()=>fs.rmSync(other,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(other,'compose.yml'),'services: {}');
+  fs.symlinkSync(other,path.join(root,'docker'),'junction');
+  const r=project(root);
+  assert.equal(r.status,'AUTO_ADAPTABLE');
+  assert.equal(r.middleware.compose[0].unsafe,true);
+});

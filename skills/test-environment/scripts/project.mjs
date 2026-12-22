@@ -76,26 +76,69 @@ export function project(directory, op='detect') {
       files.set(rel,fs.readFileSync(file,'utf8'));
     }
   }
-  for (const f of [marker,'pom.xml','build.gradle','build.gradle.kts','src/test/java','src/main/resources','src/test/resources',
-    'compose.yaml','compose.yml','docker-compose.yml','docker-compose.yaml']) collect(f);
+  const catalog=JSON.parse(fs.readFileSync(new URL('./images.json',import.meta.url),'utf8'));
+  const compose=[];
+  const development=new Set();
+  for(const prefix of ['', 'docker/']){
+    if(prefix){
+      const dir=fs.lstatSync(path.join(root,'docker'),{throwIfNoEntry:false});
+      if(!dir) continue;
+      if(!dir.isDirectory() || dir.isSymbolicLink()){
+        compose.push({file:prefix,unsafe:true,services:[],images:{}});
+        continue;
+      }
+    }
+    for(const filename of ['compose.yaml','compose.yml','docker-compose.yml','docker-compose.yaml']){
+      const file=prefix+filename;
+      const target=path.join(root,file);
+      const stat=fs.lstatSync(target,{throwIfNoEntry:false});
+      if(!stat) continue;
+      let text;
+      try {
+        if(!stat.isFile() || fs.realpathSync(target)!==target) throw Error('unsafe-path');
+        text=fs.readFileSync(target,'utf8');
+      } catch {
+        compose.push({file,unsafe:true,services:[],images:{}});
+        continue;
+      }
+      const images={};
+      const found=Object.keys(providers).filter(k=>providers[k].test(text));
+      for(const k of found) development.add(k);
+      // Only literal image names at service depth. Never expand variables or load env files.
+      const block=/^services:[ \t]*\r?\n((?:[ \t]+[^\n]*\n?|\r?\n)*)/m.exec(text)?.[1]??'';
+      if(!/^[ \t]*(?:image:.*[$&*{}]|[^#\n]*[&*]\w+)|^\s*(?:build|extends|include|<<):/m.test(text)){
+        for(const [,name,tag] of block.matchAll(/^    image:\s*["']?(mysql|redis):([\w.-]+)["']?[ \t]*(?:#.*)?\r?$/gm)){
+          images[name]=images[name]?'unknown':catalog[name].image===name+':'+tag?'match':'mismatch';
+        }
+      }
+      compose.push({file,services:found,images,unknown:!Object.keys(images).length});
+    }
+  }
+  for (const f of [marker,'pom.xml','build.gradle','build.gradle.kts','src/test/java','src/main/resources','src/test/resources']) collect(f);
   const pom = (files.get('pom.xml')||'').replace(/<!--[\s\S]*?-->/g,'');
   const build = pom?'maven':files.has('build.gradle')||files.has('build.gradle.kts')?'gradle':'unknown';
   const sources = [...files].filter(([f])=>f.endsWith('.java'));
-  const evidence = {};
+  const evidence = {}, projectServices=[];
   for (const [name,pattern] of Object.entries(providers)) {
     const hits = [...files].filter(([f,v])=>f!==marker && pattern.test(f==='pom.xml'?pom:v)).map(([f])=>f);
-    if (hits.length) evidence[name]=hits;
+    if(hits.some(f=>!f.startsWith('src/test/') && !/application-test[.-]/.test(f))) projectServices.push(name);
+    const tests=hits.filter(f=>f.startsWith('src/test/') || /application-test[.-]/.test(f));
+    if(tests.length) evidence[name]=tests;
   }
-  const result = {build,evidence,changes:[],excluded:[]};
+  const middleware={project:projectServices,development:[...new Set([...projectServices,...development])],
+    testing:Object.keys(evidence),compose,catalog,
+    projectOnly:projectServices.filter(k=>!evidence[k])};
+  const result = {build,evidence,middleware,changes:[],excluded:[]};
   const stop = (status,reason)=>({...result,status,reason});
   const services=['mysql','redis'].filter(s=>evidence[s]);
   const adapter='spring-'+services.join('-')+'-v1';
   let prior;
   if (files.has(marker)) {
     try { prior=JSON.parse(files.get(marker).replace(/^\uFEFF/,'')); } catch { return stop('REVIEW_REQUIRED','invalid-marker'); }
-    if (prior?.adapter!==adapter || prior.digest!==hash(JSON.stringify({...prior,digest:undefined})))
+    if (prior?.digest!==hash(JSON.stringify({...prior,digest:undefined})))
       return stop('REVIEW_REQUIRED','unmanaged-or-edited');
   }
+  if(prior && prior.adapter!==adapter) return stop('REVIEW_REQUIRED','test-services-changed');
   if (!pom || !/spring-boot/.test(pom) || !services.length) return stop('UNSUPPORTED','requires-spring-maven');
   if (/<modules\b/.test(pom) || Object.keys(evidence).some(k=>!services.includes(k))) return stop('REVIEW_REQUIRED','multi-module-or-unknown-services');
   if (evidence.redis) {

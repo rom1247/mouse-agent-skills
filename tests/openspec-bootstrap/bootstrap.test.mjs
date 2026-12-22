@@ -299,7 +299,7 @@ test('重复执行是幂等的：第二次没有新增也没有更新', (t) => {
   assert.deepEqual(plan.json.templates.map((x) => x.action), ['skip', 'skip', 'skip']);
   const again = run(['apply', dir], dir);
   assert.equal(read(dir, CONFIG), first);
-  assert.deepEqual(again.json.written, ['openspec/bootstrap.json']);
+  assert.deepEqual(again.json.written, []);
 });
 
 test('--profile standard 只写基础 4 行 context，加上按构建文件探测到的 Lombok 预检', (t) => {
@@ -923,6 +923,14 @@ test('升级 1.x 管理的规则，保留改写条目并提示，第二次执行
   assert.equal(read(dir, CONFIG), updated);
   const check = run(['verify', dir], dir).json.checks.find((x) => x.id === 'config');
   assert.ok(check.modifiedByProject.some((key) => key.includes('风险复验')));
+  const c=plan.conflicts.find(c=>c.previousKey==='对应的类/接口');
+  assert.ok(c);
+  write(dir,'migrate.json',JSON.stringify({rules:[{...c,choice:'replace'}]}));
+  const res=run(['apply',dir,'--decisions',path.join(dir,'migrate.json')]);
+  assert.equal(res.status,0,res.stderr);
+  assert.doesNotMatch(read(dir,CONFIG),/对应的类\/接口 项目定制/);
+  assert.deepEqual(run(['plan',dir]).json.conflicts,[]);
+  assert.equal(run(['verify',dir]).status,0);
 });
 
 test('Gradle 不引入 Maven 入口，测试模式与走查模式独立', (t) => {
@@ -933,4 +941,88 @@ test('Gradle 不引入 Maven 入口，测试模式与走查模式独立', (t) =>
   assert.equal(out.status, 0);
   assert.doesNotMatch(read(dir, CONFIG), /maven-init/);
   assert.match(read(dir, CONFIG), /行为组 TDD：/);
+});
+
+test('resolve selected conflicts, remember custom decisions and reject stale choices',t=>{
+  const dir=javaProject(t);
+  run(['apply',dir]);
+  const original=read(dir,CONFIG);
+  write(dir,CONFIG,original.replace('apply纪律：','apply纪律：custom ').replace('连续实施：','连续实施：local '));
+  const {conflicts}=run(['plan',dir]).json;
+  assert.equal(conflicts.length,2);
+  const rules=conflicts.map(({id,currentHash,proposedHash,proposed})=>({id,currentHash,proposedHash,
+    ...(id.includes('apply纪律')?{choice:'replace'}:{choice:'merge',text:proposed+' 项目红线'})}));
+  write(dir,'decision.json',JSON.stringify({rules}));
+  const args=[dir,'--decisions',path.join(dir,'decision.json')];
+  assert.equal(run(['apply',...args]).status,0);
+  assert.equal(read(dir,CONFIG),original.replace(conflicts.find(c=>c.id.includes('连续实施')).proposed,m=>m+' 项目红线'));
+  assert.deepEqual(run(['plan',dir]).json.conflicts,[]);
+  const before=read(dir,'openspec/bootstrap.json');
+  assert.equal(run(['apply',...args]).status,1);
+  assert.equal(read(dir,'openspec/bootstrap.json'),before);
+  write(dir,CONFIG,read(dir,CONFIG).replace('项目红线','已修改'));
+  assert.equal(run(['plan',dir]).json.conflicts.length,1);
+});
+
+test('dev compose is opt-in, reproducible and protects project files',t=>{
+  const dir=javaProject(t);
+  write(dir,'src/main/resources/application.yml','url: jdbc:mysql://localhost/db');
+  const plan=run(['plan',dir]).json;
+  assert.deepEqual(plan.devCompose.recommended,['mysql']);
+  assert.equal(plan.devCompose.status,'ASK');
+  const file='docker/docker-compose.yml';
+  write(dir,'choose.json',JSON.stringify({devCompose:{choice:'generate',services:['mysql','redis']}}));
+  const args=[dir,'--decisions',path.join(dir,'choose.json')];
+  assert.equal(run(['plan',...args]).json.devCompose.changes.length,4);
+  assert.equal(exists(dir,file),false);
+  assert.equal(run(['apply',...args]).status,0);
+  assert.match(read(dir,file),/redis:7-alpine/);
+  assert.match(read(dir,file),/127\.0\.0\.1/);
+  assert.deepEqual(run(['apply',...args]).json.devCompose.changes,[]);
+  write(dir,file,'services: {}');
+  assert.equal(run(['apply',...args]).json.devCompose.status,'MODIFIED');
+  assert.equal(read(dir,file),'services: {}');
+});
+
+test('retained rule can be revisited, replaced and verified against its exact content',t=>{
+  const dir=javaProject(t);
+  run(['apply',dir]);
+  const before=read(dir,CONFIG);
+  write(dir,CONFIG,before.replace('风险复验：','风险复验：项目定制 '));
+  const [c]=run(['plan',dir]).json.conflicts;
+  const args=[dir,'--decisions',path.join(dir,'decision.json')];
+  for(const choice of ['keep','replace']){
+    write(dir,'decision.json',JSON.stringify({rules:[{...c,choice}]}));
+    assert.equal(run(['apply',...args]).status,0);
+    assert.deepEqual(run(['plan',dir]).json.conflicts,[]);
+  }
+  assert.equal(read(dir,CONFIG),before);
+  write(dir,CONFIG,before.replace('风险复验：','风险复验：已变更 '));
+  assert.equal(run(['verify',dir]).status,1);
+});
+
+test('skip remembers only the same set of recommended services',t=>{
+  const dir=javaProject(t);
+  write(dir,'src/main/resources/application.yml','url: jdbc:mysql://localhost/db');
+  write(dir,'choose.json',JSON.stringify({devCompose:{choice:'skip'}}));
+  run(['apply',dir,'--decisions',path.join(dir,'choose.json')]);
+  assert.equal(run(['plan',dir]).json.devCompose.status,'SKIPPED');
+  write(dir,'src/main/resources/application.yml','redis: {}');
+  assert.equal(run(['plan',dir]).json.devCompose.status,'ASK');
+  assert.equal(exists(dir,'docker'),false);
+});
+
+test('managed development services require confirmation after project dependencies expand',t=>{
+  const dir=javaProject(t);
+  write(dir,'src/main/resources/application.properties','spring.datasource.url=jdbc:mysql://localhost/db');
+  write(dir,'choose.json',JSON.stringify({devCompose:{choice:'generate',services:['mysql']}}));
+  const args=[dir,'--decisions',path.join(dir,'choose.json')];
+  run(['apply',...args]);
+  const file='docker/docker-compose.yml';
+  const before=read(dir,file);
+  write(dir,'src/main/resources/application.properties','spring.datasource.url=jdbc:mysql://localhost/db\nspring.data.redis.host=localhost');
+  assert.equal(run(['apply',dir]).json.devCompose.status,'REVIEW');
+  assert.equal(read(dir,file),before);
+  run(['apply',...args]);
+  assert.equal(run(['plan',dir]).json.devCompose.status,'READY');
 });

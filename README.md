@@ -60,7 +60,7 @@ npx skills add rom1247/mouse-agent-skills -g -a claude-code -y
 | 技能 | 作用 | 典型触发语 |
 | --- | --- | --- |
 | [`maven-mirror-switch`](skills/maven-mirror-switch/SKILL.md) | 检查 Maven 配置和镜像路由，验证离线构建，按需隔离与还原项目设置 | 「检查 Maven 环境」「回家切换 Maven」「恢复公司私服」 |
-| [`openspec-bootstrap`](skills/openspec-bootstrap/SKILL.md) | 把 OpenSpec 纪律配置装进项目：探测技术栈（目前只有 Java 后端），生成 `config.yaml`（分级 design 规则、TDD tasks 规则、编辑预检等），分发三级 design 模板。新项目从 `openspec init` 起一次配齐；已有项目按键增量合并，不动项目自己的配置 | 「初始化 openspec」「把这个项目也配上」「配置分级 design」 |
+| [`openspec-bootstrap`](skills/openspec-bootstrap/SKILL.md) | 把 OpenSpec 纪律配置装进项目：探测技术栈（目前只有 Java 后端），生成 `config.yaml`（分级 design 规则、TDD tasks 规则、编辑预检等），分发三级 design 模板。新项目从 `openspec init` 起一次配齐；已有项目按键增量合并，按条确认冲突，可选生成 Docker 开发配置 | 「初始化 openspec」「把这个项目也配上」「配置分级 design」 |
 | [`openspec-finalize-explore`](skills/openspec-finalize-explore/SKILL.md) | explore 讨论结束后**收口**：把决策与证据整理成八节 `explore.md`（拍板表、调研事实库等）并判级。只收口，不写 design | 「收口」「保存探索结果」 |
 | [`openspec-ff-plan`](skills/openspec-ff-plan/SKILL.md) | **一站式规划**：收口后在同一会话接着落 proposal / design / specs / tasks，design 按判级套对应模板 | 「收口并落产物」「一站式出方案」 |
 | [`openspec-review-artifacts`](skills/openspec-review-artifacts/SKILL.md) | **上游对账**（只读）：逐条检查 explore 拍板 → design → specs → tasks 三条传递链，列出断裂清单 | 「审查 openspec」「检查变更产物」 |
@@ -115,7 +115,7 @@ change 级（每个需求走一遍）
 
 ## 配置项目工作流
 
-Bootstrap 2.1 兼容 Pipeline 4.1 至 4.6。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 warnings，已生成的任务保持原样。
+Bootstrap 2.2 兼容 Pipeline 4.1 至 4.6。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 conflicts 并逐项选择，已生成的任务保持原样。
 
 技能是用户级的，但生成 design 时读的是**项目里** `openspec/config.yaml` 的 rules。所以每个要用这套流程的项目，还要做一次项目级配置。在项目里开一个会话，说「初始化 openspec」或「把这个项目也配上」，会触发 `openspec-bootstrap`。它按项目状态决定怎么做：
 
@@ -127,7 +127,8 @@ Bootstrap 2.1 兼容 Pipeline 4.1 至 4.6。按业务结果拆任务，同一代
 - **技术栈**：自动探测 Java 后端，判断不了会问你，也可以直接说。没有对应技术栈包的项目（Python、Go、前端等）只装基础集；界面类项目（网页、小程序、App）说一句「按走查验收」，tasks 规则就不按严格 TDD 规划。
 - **栈内差异**：Java 项目用到 JPA、Lombok 与否，按构建文件里有没有声明来定，用到才写对应的核对条款。
 - **选装模块**：领域事件完整性。默认不装，提一句就会加上。
-- **重复执行**：幂等。技能升级后重跑，项目没改过的条目会更新，项目改过的保留并提示。
+- **重复执行**：幂等。技能升级后重跑，项目没改过的条目会更新，项目改过的按条询问保留、替换或合并。双方内容未变化时记住选择。
+- **开发环境**：与 test-environment 1.3 同级安装时，可选生成 `docker/docker-compose.yml` 和配套文件。开发依赖不会自动加入测试清单。详见[联合升级方案](docs/openspec-bootstrap-test-environment-design.md)。
 - **选择落盘**：`openspec/bootstrap.json` 记录技术栈、profile、模块和条目指纹，随项目提交。
 
 在项目根目录验证配置时，把 `sample` 换成已有的变更名。
@@ -201,9 +202,9 @@ node "$HOME/.agents/skills/openspec-pipeline/scripts/runner.mjs" launch "$HOME/p
 
 ## Pipeline 4.6
 
-[4.6 行为预填、统计和 Redis 验证](docs/openspec-pipeline-4.6-validation.md) · [4.5 首轮方案与实测](docs/openspec-pipeline-4.5-design.md)。
+[4.7 升级方案（规划中）](docs/openspec-pipeline-4.7-design.md) · [4.6 行为预填、统计和 Redis 验证](docs/openspec-pipeline-4.6-validation.md) · [4.5 首轮方案与实测](docs/openspec-pipeline-4.5-design.md)。
 
-将 Bootstrap 2.1、Pipeline 4.6 和 [test-environment 1.2](skills/test-environment/SKILL.md) 安装到同一技能根目录。Bootstrap 的 `plan` 只探测中间件并列出拟修改的文件。`apply` 会为兼容的 Spring Boot 项目适配测试基类并生成 `test-environment.json`。**这一步不会安装 Docker、拉取镜像或启动容器。** `READY` 仅表示项目配置已就绪。
+将 Bootstrap 2.2、Pipeline 4.6 和 [test-environment 1.3](skills/test-environment/SKILL.md) 安装到同一技能根目录。Bootstrap 的 `plan` 只探测中间件并列出拟修改的文件。`apply` 会为兼容的 Spring Boot 项目适配测试基类并生成 `test-environment.json`。**这一步不会安装 Docker、拉取镜像或启动容器。** `READY` 仅表示项目配置已就绪。
 
 原生 Pipeline 首次运行已登记的定向 Maven 测试时，才会按需通过 Docker Compose 启动 MySQL 或 Redis。请提前准备本地 Docker、Compose 和所需的 `mysql:8` 或 `redis:7-alpine` 镜像。
 

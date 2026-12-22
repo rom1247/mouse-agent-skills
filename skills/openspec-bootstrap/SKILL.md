@@ -1,21 +1,21 @@
 ---
 name: openspec-bootstrap
-description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 openspec/config.yaml（分级 design 规则、行为组 TDD 和风险复验、编辑预检等），并分发三级 design 模板。新项目从 openspec init 起一次配齐；已有项目按键增量合并，不动项目自己的配置。当用户说「初始化 openspec」「新项目上 openspec」「把这个项目也配上」「配置分级 design」「安装分级模板」「给项目配 spec-driven 工作流」，或要给已有 OpenSpec 的项目启用分级 design 时使用，即使只说「把这个项目也配上」也应触发。
+description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 openspec/config.yaml（分级 design 规则、行为组 TDD 和风险复验、编辑预检等），并分发三级 design 模板。新项目从 openspec init 起一次配齐；已有项目按键增量合并，遇到冲突询问是否替换，可选初始化 Docker 本地开发环境。当用户说「初始化 openspec」「新项目上 openspec」「把这个项目也配上」「配置分级 design」「安装分级模板」「给项目配 spec-driven 工作流」，或要给已有 OpenSpec 的项目启用分级 design 时使用，即使只说「把这个项目也配上」也应触发。
 license: MIT
 metadata:
   author: yyl
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # OpenSpec Bootstrap
 
 需要 OpenSpec CLI（按 2.2.0 验证）和 Node.js 22.20+。
 
-把 OpenSpec 纪律配置装进目标项目，管理 `openspec/config.yaml`、`openspec/templates/` 和 `openspec/bootstrap.json`。同目录安装 test-environment 1.1 时，detect 和 plan 还会返回 testEnvironment。apply 自动适配已识别的 Spring Boot 测试基类及兼容夹具，生成 test-environment.json。仅需调整规则时用定向编辑保留项目其他文件。
+把 OpenSpec 纪律配置装进目标项目，管理 `openspec/config.yaml`、`openspec/templates/` 和 `openspec/bootstrap.json`。同目录安装 test-environment 1.3 时，detect 和 plan 还会返回 testEnvironment。apply 自动适配已识别的 Spring Boot 测试基类及兼容夹具，生成 test-environment.json。仅需调整规则时用定向编辑保留项目其他文件。
 
 流程只有一份。技术栈的差异都在数据包里（`assets/stacks/`），不用为不同语言改流程；确定性操作交给脚本，agent 只负责判断和沟通。
 
-## 配合 Pipeline 4.1 和 4.2
+## 配合 Pipeline 4.x
 
 设计级别决定模板。实施复杂度决定哪些工作可在同一上下文连续推进，验证风险决定独立复验范围。默认按业务结果规划数字任务，逐场景关联验证，允许同一行为组内合并同阶段测试。保留测试先行、权限与事务等风险验证。走查模式给出步骤和预期。Java 项目仅在 Maven 构建时加入原生流水线入口提示。
 
@@ -31,6 +31,7 @@ metadata:
 | `--modules <a,b>` | 选装模块 | 不装 |
 | `--set key=value` | 栈选项，如 `build=gradle` | 探测结果 |
 | `--language <语言>` | 产物语言 | 简体中文 |
+| `--decisions <file>` | plan、apply 共用的临时 JSON 决策文件 | 不覆盖冲突，不创建开发文件 |
 | `--replace` | 已有自定义配置时整体替换 | 关闭 |
 
 把用户的话映射成参数，用户没表达的不替他决定：「全套」是 `full`；「只加分级，别动我的配置」就是默认的增量合并；只有用户提到某个选装模块对应的话题（如领域事件），才加 `--modules`。
@@ -77,6 +78,18 @@ node "S/scripts/bootstrap.mjs" plan "<目标>" [参数]
 | `replace` | 带了 `--replace` | 先把 `config.diff` 给用户看，确认后才能执行 |
 | `manual` | 脚本看不懂这个布局 | 不执行 `apply`。按 `config.items` 手动合并：已有的同名条目跳过，缺的追加 |
 
+#### 在写入前集中确认
+
+1. 有 conflicts 时逐项列出 id、旧文、新文和对执行的影响，询问保留、替换还是合并。用户可一次选择所有已展示的普通条目。权限、安全、事务等项目红线单列确认。合并先展示包含新键的单行最终文案。manual 或重复键仅供手工复核。检查其它键是否有明显语义冲突，引用原文说明。自定义模板另列，禁止用 --replace 代替单项处理。
+2. devCompose.status 为 ASK 时，同轮询问是否为 recommended 生成 docker/docker-compose.yml、.env.example、README.md 和 .gitignore（均在 docker/），允许选择 mysql、redis 子集或跳过。用户明确要求时也可在 NONE 下指定服务。EXISTING 或 MULTIPLE 展示路径、缺失项及不兼容镜像，沿用已有文件。MODIFIED、OCCUPIED、UNSAFE 不覆盖。REVIEW 展示计划，确认后才能更新。UNAVAILABLE 说明需要同级 test-environment 1.3。不能仅因选 full 就创建开发环境。
+3. 把已确认选择写到工作区外的临时 JSON，规则复制 plan 中 id、currentHash、proposedHash，choice 选 keep、replace、merge，只有 merge 需要 text。开发选择可省略、用 {"choice":"skip"} 或指定 generate。示例中的省略号换为实际摘要。
+
+~~~json
+{"rules":[{"id":"context/连续实施：","currentHash":"…","proposedHash":"…","choice":"replace"}],"devCompose":{"choice":"generate","services":["mysql","redis"]}}
+~~~
+
+4. 用 --decisions 重新 plan 并核对最终差异，apply 传相同文件，结束后清理临时文件。过期决定重新预览。非交互时保留未决条目并明确汇报，不记录为已选择。已确认保留或合并且双方未变时不重复询问。只调整规则时仍按前述定向编辑约定处理。
+
 ### 4. 初始化（仅当 `init.needed` 为 true）
 
 核对并执行 `init.command`。PowerShell 里逗号列表要加引号，如 `--tools "codex,claude,zcode"`。
@@ -112,6 +125,6 @@ node "S/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名
 
 ## 边界
 
-- 只改上述托管文件及计划内的测试适配。列明 testEnvironment.changes、excluded 和 reason。READY 表示结构已就绪，按 test-environment 的步骤另验定向复用与冷全量。REVIEW_REQUIRED 或 UNSUPPORTED 时不强制启用。已有 change 和 specs 保持原样，不动 `openspec config profile`。
+- 只改上述托管文件、计划内的测试适配和明确选择的开发文件。列明 devCompose.status、changes 和 validation。仅校验生成的配置，不启动容器、不拉镜像、不写真实密码。列明 testEnvironment.changes、excluded 和 reason。READY 表示结构已就绪，按 test-environment 的步骤另验定向复用与冷全量。REVIEW_REQUIRED 或 UNSUPPORTED 时不强制启用。已有 change 和 specs 保持原样，不动 `openspec config profile`。
 - 技术栈、profile、选装模块、是否覆盖，都由用户或探测决定；`--replace` 必须有用户的明确要求
 - 项目的 AGENTS.md（分层规范、红线）是独立工作，本技能不生成
