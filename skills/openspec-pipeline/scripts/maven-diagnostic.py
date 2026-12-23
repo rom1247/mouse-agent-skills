@@ -18,6 +18,7 @@ def extract(data):
     found = []
     methods = set()
     rows = {}
+    cases = []
     failures = errors = 0
     if not outcome:
         try:
@@ -29,6 +30,25 @@ def extract(data):
                 if hashlib.sha256(raw).hexdigest() != report['hash'] or b'\0' in raw or re.search(br'<!DOCTYPE|<!ENTITY', raw, re.I):
                     raise ValueError()
                 for case in ET.fromstring(raw).iter('testcase'):
+                    if data.get('full'):
+                        cls, label = case.get('classname', ''), case.get('name', '')
+                        key = cls + '#' + label
+                        if not re.fullmatch(r'[\w.$]+#[\w$]+(?:\([^()]*\))?(?:\[[^\]]+\])?', key):
+                            raise ValueError()
+                        issues = [i for i in case if i.tag in ('failure', 'error', 'skipped')]
+                        if len(issues) > 1:
+                            raise ValueError()
+                        kind, signature = 'pass', ''
+                        if issues:
+                            issue = issues[0]
+                            kind = issue.tag
+                            message = (issue.get('message') or issue.text or '').strip().split('\n')[0]
+                            if kind != 'skipped' and (not issue.get('type') or not message):
+                                raise ValueError()
+                            if message or issue.get('type'):
+                                signature = hashlib.sha256((issue.get('type', '') + '\0' + message).encode()).hexdigest()
+                        method = cls + '#' + label.split('(')[0].split('[')[0]
+                        cases.append([method, hashlib.sha256(key.encode()).hexdigest(), kind, signature])
                     if data.get('collectMethods'):
                         name = case.get('classname', '') + '#' + case.get('name', '').split('(')[0].split('[')[0]
                         if re.fullmatch(r'[\w.$]+#[\w$]+', name):
@@ -64,7 +84,7 @@ def extract(data):
                         if len(found) < 3 and item not in found:
                             found.append(item)
             if data.get('exitCode') == 0:
-                return dict(outcome='pass', rows=rows, methods=sorted(methods) if not errors and not failures else [])
+                return dict(outcome='pass', rows=rows, cases=cases, methods=sorted(methods) if not errors and not failures else [])
             if found and (data.get('lastSummary') or [])[1:3] == [failures, errors]:
                 result = dict(source='xml', failures=found, errors=errors, assertions=failures,
                               outcome='test-error' if errors else 'assertion-failure')
@@ -74,6 +94,7 @@ def extract(data):
                 result['truncated'] = bool(result['omitted'])
                 if data.get('collectMethods'):
                     result['rows'] = rows
+                    result['cases'] = cases
                 return result
         except (ET.ParseError, ValueError, OSError, LookupError):
             pass

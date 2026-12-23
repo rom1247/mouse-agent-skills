@@ -67,6 +67,7 @@ npx skills add rom1247/mouse-agent-skills -g -a claude-code -y
 | [`openspec-pre-apply`](skills/openspec-pre-apply/SKILL.md) | **实施前文档**：生成或补齐规格，严格校验、对账、限轮修复后停止 | 「先出文档并对账，不实施」「跑到 apply 前」 |
 | [`openspec-pipeline`](skills/openspec-pipeline/SKILL.md) | **端到端自动流水线**：worktree 隔离 → 收口对账 → 按业务连续实施 → 回归门禁 → 双审查员 → 安全合回主分支 → 交付报告。不自动 archive | 「跑 pipeline」「隔离跑完并合回主分支」 |
 | [`test-environment`](skills/test-environment/SKILL.md) | 探测中间件，为 Spring Boot 项目配置隔离的 MySQL 或 Redis 测试环境 | 「检查项目测试环境」 |
+| [`project-rules`](skills/project-rules/SKILL.md) | 管理 Java 服务的公共 AGENTS.md 和专项规则，逐项确认旧规则迁移 | 「统一三端规则」「升级 Java 项目规范」 |
 
 已讨论并拍板后，运行 `$openspec-pre-apply <name>` 默认在独立工作树准备规格、严格校验并完成对账，停在实施前。需要 2.0 的原地行为时使用 `$openspec-pre-apply <name> --in-place`。只需生成产物可用 `openspec-ff-plan`。需要流水线的显式人工确认点，使用 `$openspec-pipeline <name> --pause-after-spec`。参见[历史用量分析](docs/pre-apply-evaluation.md)。
 
@@ -115,7 +116,14 @@ change 级（每个需求走一遍）
 
 ## 配置项目工作流
 
-Bootstrap 2.2 兼容 Pipeline 4.1 至 4.6。按业务结果拆任务，同一代理可连续完成多组验收，保留逐场景覆盖和高风险独立复验。Maven 项目下发受控构建入口。升级时先看 plan，旧名称会标为 previousKey，只有托管且未被改写的旧规则自动升级。自定义旧规则须核对 conflicts 并逐项选择，已生成的任务保持原样。
+Bootstrap 2.3 保留原有 Pipeline 入口。Java 项目建议在同级安装 project-rules，联动时使用 `--project-rules`，已有规则即使未被手工修改也需确认更新。未启用开关时旧 CLI 仍自动更新未改写的托管内容。详见[升级方案](docs/project-rules-upgrade.md)。
+
+```sh
+node skills/openspec-bootstrap/scripts/bootstrap.mjs plan . --project-rules
+node skills/project-rules/scripts/rules.mjs plan .
+```
+
+第一条预览完整初始化，第二条只预览项目指令。将最后的项目目录参数 `.` 换成 Java 服务根目录。现有项目按[决策流程](skills/project-rules/SKILL.md)处理，先保留独有要求，再确认迁移。将 AGENTS.md、.agents/rules 和 .agents/project-rules.json 一起提交。禁用 Claude 的 AGENTS.md 支持或仍有旧入口时，需单独核对加载结果。
 
 技能是用户级的，但生成 design 时读的是**项目里** `openspec/config.yaml` 的 rules。所以每个要用这套流程的项目，还要做一次项目级配置。在项目里开一个会话，说「初始化 openspec」或「把这个项目也配上」，会触发 `openspec-bootstrap`。它按项目状态决定怎么做：
 
@@ -174,7 +182,7 @@ node "$HOME/.agents/skills/openspec-bootstrap/scripts/bootstrap.mjs" verify . --
 
 ## Maven 项目
 
-将 `maven-mirror-switch` 2.0 和 `openspec-pipeline` 4.6 安装在同一技能根目录。系统 Maven 3.9.x 与 Python 3.9+，按项目设置 JDK。用 `$maven-mirror-switch status` 查看配置，`doctor` 检查示例路由和 Nexus。手动 `home` 默认离线，`restore` 只撤销未被改动的托管配置。[原生 Stage 0](skills/openspec-pipeline/references/maven.md) 先验证离线编译，后续批次复用环境并保存测试回执。自动运行不修改全局设置或 IDE。
+将 `maven-mirror-switch` 2.0 和 `openspec-pipeline` 4.7 RC 安装在同一技能根目录。系统 Maven 3.9.x 与 Python 3.9+，按项目设置 JDK。用 `$maven-mirror-switch status` 查看配置，`doctor` 检查示例路由和 Nexus。手动 `home` 默认离线，`restore` 只撤销未被改动的托管配置。[原生 Stage 0](skills/openspec-pipeline/references/maven.md) 先验证离线编译，后续批次复用环境并保存测试回执。自动运行不修改全局设置或 IDE。
 
 ## 独立 CLI、主会话进度卡片和看板
 
@@ -200,11 +208,11 @@ node "$HOME/.agents/skills/openspec-pipeline/scripts/runner.mjs" launch "$HOME/p
 
 **可选 Web 看板**。运行 `node "$HOME/.agents/skills/openspec-pipeline/scripts/dashboard.mjs"`，打开终端打印的本机网址。看板每 3 秒读取各个 worktree 的独立 CLI 记录，支持按状态筛选、查看验收明细、阶段、停止原因、模型用量和可选桌面通知。可重复指定 `--repo <仓库路径>` 汇总多个项目；改用 `--json` 可在主会话一次查询。看板只读，不读取桌面模式的 JSON 断点，也不调用模型。关闭看板不会停止独立调度器。
 
-## Pipeline 4.6
+## Pipeline 4.7 RC
 
-[4.7 升级方案（规划中）](docs/openspec-pipeline-4.7-design.md) · [4.6 行为预填、统计和 Redis 验证](docs/openspec-pipeline-4.6-validation.md) · [4.5 首轮方案与实测](docs/openspec-pipeline-4.5-design.md)。
+[4.7 候选版验证与限制](docs/openspec-pipeline-4.7-validation.md) · [4.7 升级方案](docs/openspec-pipeline-4.7-design.md) · [4.6 行为预填、统计和 Redis 验证](docs/openspec-pipeline-4.6-validation.md) · [4.5 首轮方案与实测](docs/openspec-pipeline-4.5-design.md)。
 
-将 Bootstrap 2.2、Pipeline 4.6 和 [test-environment 1.3](skills/test-environment/SKILL.md) 安装到同一技能根目录。Bootstrap 的 `plan` 只探测中间件并列出拟修改的文件。`apply` 会为兼容的 Spring Boot 项目适配测试基类并生成 `test-environment.json`。**这一步不会安装 Docker、拉取镜像或启动容器。** `READY` 仅表示项目配置已就绪。
+将 Bootstrap 2.3、Pipeline 4.7 RC 和 [test-environment 1.3](skills/test-environment/SKILL.md) 安装到同一技能根目录。Bootstrap 的 `plan` 只探测中间件并列出拟修改的文件。`apply` 会为兼容的 Spring Boot 项目适配测试基类并生成 `test-environment.json`。**这一步不会安装 Docker、拉取镜像或启动容器。** `READY` 仅表示项目配置已就绪。
 
 原生 Pipeline 首次运行已登记的定向 Maven 测试时，才会按需通过 Docker Compose 启动 MySQL 或 Redis。请提前准备本地 Docker、Compose 和所需的 `mysql:8` 或 `redis:7-alpine` 镜像。
 
@@ -236,6 +244,7 @@ node "$HOME/.agents/skills/openspec-pipeline/scripts/runner.mjs" launch "$HOME/p
 skills/
 ├── maven-mirror-switch/
 ├── test-environment/
+├── project-rules/                        # Java 服务项目指令和迁移决策
 ├── openspec-bootstrap/
 │   ├── SKILL.md                          # 只有流程和参数说明
 │   ├── assets/
@@ -263,6 +272,7 @@ tests/
 ├── maven-mirror-switch/
 ├── test-environment/
 ├── fixtures/                             # OpenSpec CLI 默认配置样本
+├── project-rules/rules.test.mjs
 ├── openspec-bootstrap/bootstrap.test.mjs
 └── openspec-pipeline/                    # 桌面预检、CLI、全流程与看板测试
 ```

@@ -29,4 +29,4 @@ S 为 openspec-pipeline/scripts 绝对目录。与 maven-mirror-switch 2.0 并�
 
 运行 `node S/native.mjs verify-behavior NAME create green`。可选 red、green、refactor、mutation、regression。仅同夹具、无依赖且同阶段的 ordinary 行为可用逗号合跑。high 独立运行，migration 强制冷路径。red 只跑声明 red 的方法，保留 Maven 非零退出，逐方法核实异常与失败行数，再人工检查失败位置、输入和业务原因。scenarios 为声明，XML 行数不能证明每个参数的语义。禁止把编译错误、无匹配或部分失败当红相。mutation 另核实缺陷检出，恢复指纹后复验。合跑失败先缩小定位，再跑受影响集合。
 
-配置 test-environment.json 后，仅全部命中白名单的定向命令使用租约。最终在任务勾选、源码稳定后执行 `node S/native.mjs maven-brief NAME --intent=regression test`。该命令先清理任务实例。配置环境或注册映射时必须再运行 `node S/native.mjs cold-check NAME maven-UUID.json`。报告被覆盖或源码及映射改变后重新全量核验。保留双审和原有独立复验。
+配置 test-environment.json 后，仅全部命中白名单的定向命令使用租约。最终在任务勾选、源码稳定后执行 `node S/native.mjs maven-brief NAME --intent=regression test`。该命令先清理任务实例。已登记原生 Maven 任务必须再运行 `node S/native.mjs cold-check NAME maven-UUID.json`。遇到失败或跳过按[门禁协议](gates.md)核实存量，不得自行豁免。报告被覆盖或源码及映射改变后重新全量核验。保留双审和原有独立复验。

@@ -671,6 +671,12 @@ test('4.2 legacy checks cannot stand in for V4 evidence, stale proof blocks deli
   assert.equal(native('prove',proof).recorded,item.id);
   assert.equal(native('checkpoint',digest).remaining,0);
   assert.ok(native('facts').acceptance.ready);
+  const rules=path.join(f.work,'.agents','rules');
+  fs.mkdirSync(rules,{recursive:true});
+  fs.writeFileSync(path.join(rules,'testing.md'),'new testing constraint');
+  assert.equal(native('facts').acceptance.reason,'review-criteria');
+  fs.unlinkSync(path.join(rules,'testing.md'));
+  assert.ok(native('facts').acceptance.ready);
   fs.writeFileSync(path.join(f.work,'file'),'different');
   assert.deepEqual(native('facts').acceptance.missing,[item.id]);
   fs.appendFileSync(tasks,'\nnew rule');
@@ -790,7 +796,7 @@ test('4.2 confirmed idle sessions deduplicate, exclude titles and measure real c
     return JSON.parse(r.stdout);
   };
   f.state.mode='idle';
-  f.state.workHistory=[{operation:'code',startedAt:10,closedAt:200,index:{files:['C.java']}}];
+  f.state.workHistory=[{operation:'code',dispatch:'B1',startedAt:10,closedAt:200,index:{files:['C.java']}}];
   f.save();
   assert.equal(run('metrics').reason,'no-confirmed-session');
   for(const d of ['v2','cli/db']) fs.mkdirSync(path.join(home,'.zcode',d),{recursive:true});
@@ -817,6 +823,9 @@ test('4.2 confirmed idle sessions deduplicate, exclude titles and measure real c
   assert.equal(usage.roles.child.requests,1);
   assert.equal(usage.coding.matchedReads,2);
   assert.equal(usage.coding.repeatedLineChars,10);
+  assert.equal(usage.byDispatch.B1.mainRequests,1);
+  assert.equal(usage.byDispatch.B1.childRequests,1);
+  assert.equal(usage.byDispatch.B1.repeatedReads,1);
 });
 
 test('behavior impact broadens to full on signature changes and never modifies state',t=>{

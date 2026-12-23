@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {git,hash,refuse,Refusal} from './workspace.mjs';
 import {withDeliveryLock} from './delivery.mjs';
 import {inspect} from './desktop.mjs';
+import {refreshBase} from './refresh-base.mjs';
 import {archive,collect,verifyArchive} from './archive.mjs';
 import {metrics,confirmedSessions} from './metrics.mjs';
 import {read,regular,stat,real,branchIdentity,common,registry,home,load,saveRun,createTree,owned,checkState,exclusive,merged,statePath,directory} from './runs.mjs';
@@ -27,7 +28,7 @@ function view(r){
   const card=[r.name,r.deliveryStatus==='MERGED'?'已合回 '+r.commit.slice(0,10):'未合回',
     ({CLEANED:'已清理',HELD:'保留工作树',BLOCKED:'清理受阻',PENDING:'待清理',RUNNING:'清理中'})[r.cleanupStatus],
     r.reason].filter(Boolean).join(' · ');
-  return {card,...Object.fromEntries(['runId','name','root','branch','base','commit','deliveryStatus','cleanupStatus','step','reason','attempt','updatedAt','archiveDigest','keep']
+  return {card,...Object.fromEntries(['runId','name','root','branch','base','generation','history','refreshing','commit','deliveryStatus','cleanupStatus','step','reason','attempt','updatedAt','archiveDigest','keep']
     .map(k=>[k,r[k]])),next:r.cleanupStatus==='BLOCKED'?'resolve-and-resume':r.cleanupStatus==='PENDING'?'resume':undefined};
 }
 function legacy(t){
@@ -84,7 +85,7 @@ function mounts(r){
     }
   }
 }
-function files(r,detached=false){
+function files(r,detached=false,issues){
   const at=(...a)=>git('-C',r.root,...a);
   if(at('status','--porcelain','--ignore-submodules=none','--untracked-files=no')||
      at('ls-files','-v','-z').split('\0').some(x=>/^[a-zS] /.test(x))) refuse('tracked-changes');
@@ -103,7 +104,10 @@ function files(r,detached=false){
       if(entry.isDirectory()){visit(directory(f),key+'/');continue;}
       if(tracked.has(key)) continue;
       if(key===checkpoint&&!detached&&hash(regular(f))===r.stateHash) continue;
-      if(!key.startsWith('target/')||known.get(key)!==hash(regular(f))) refuse('unowned-file');
+      if(!key.startsWith('target/')||known.get(key)!==hash(regular(f))){
+        if(!issues) refuse('unowned-file');
+        issues.push({path:key,reason:known.has(key)?'hash-changed':'unregistered'});
+      }
     }
   }
   visit(r.root);
@@ -141,7 +145,7 @@ function event(r,kind){
   })) return;
   const s=kind==='finish'?read(statePath(r)):{};
   const total=s.batches?Object.values(s.batches).flat().length:undefined;
-  fs.appendFileSync(f,JSON.stringify({runId:r.runId,kind,base:r.base,at:Date.now(),version:'4.6.0',
+  fs.appendFileSync(f,JSON.stringify({runId:r.runId,kind,base:r.base,at:Date.now(),version:'4.7.0',
     phase:'COMPLETED',status:'FINISHED',mode:s.mode,runStatus:'COMPLETED',deliveryStatus:'MERGED',
     accepted:total,checked:total,total,cleanupStatus:kind==='cleanup'?'CLEANED':r.cleanupStatus})+'\n');
 }
@@ -235,6 +239,9 @@ function plan(r){
     if(r.archiveDigest) result.archiveBytes=verifyArchive(r).bytes;
     if(!r.commit||r.keep||['HELD','CLEANED'].includes(r.cleanupStatus)) return result;
     if(stat(r.root)){
+      result.fileIssues=[];
+      owned(r);
+      files(r,false,result.fileIssues);
       verifyTree(r);
       mounts(r);
       result.preview=collect(r,read(statePath(r))).report;
@@ -253,9 +260,20 @@ export function main(op,id,flag,...extra){
   let r=load(id);
   if(r.main!==real('.')) refuse('primary-required');
   if(op==='status') return view(r);
+  if(op==='refresh-base') return exclusive(id,x=>withDeliveryLock(()=>refreshBase(x)));
   if(op==='plan') return plan(r);
   if(op==='report') return verifyArchive(r);
   if(op==='summary'){
+    if(!r.archiveDigest&&stat(r.root)){
+      owned(r);
+      const s=read(statePath(r));
+      checkState(r,s);
+      const ids=flag?[flag,...extra]:s.hostSessionIds??[];
+      const facts=native(r,'facts');
+      const usage=metrics({...s,requireOverlap:true},ids);
+      const {sessions,...host}=usage;
+      return {...view(r),builds:facts.builds,blockers:facts.blockers,verifiedPhase:facts.verifiedPhase,host};
+    }
     const {report}=verifyArchive(r);
     const ids=flag?[flag,...extra]:confirmedSessions(report.host?.confirmed);
     const usage=ids.length?metrics({mode:'idle',changeName:r.name,baseSha:r.base,runId:id,
@@ -263,7 +281,7 @@ export function main(op,id,flag,...extra){
     if(flag&&usage?.reason) refuse(usage.reason);
     const {sessions,phases,coding,...host}=usage??{};
     return {runId:id,commit:r.commit,deliveryStatus:r.deliveryStatus,cleanupStatus:r.cleanupStatus,
-      counts:report.counts,mavenMs:report.mavenMs,failed:report.failed,
+      counts:report.counts,mavenMs:report.mavenMs,failed:report.failed,fullRuns:report.fullRuns,regression:report.regression,
       host:usage?.totals?host:{...report.host,confirmed:undefined,totals:report.metrics,snapshot:true,refreshError:usage?.reason}};
   }
   if(!['deliver','resume'].includes(op)) refuse('usage');
@@ -276,11 +294,14 @@ export function main(op,id,flag,...extra){
     });
   }
   if(op==='deliver'&&r.step==='created'){
-    exclusive(id,x=>{
+    const refreshed=exclusive(id,x=>{
       owned(x);
       checkState(x,read(statePath(x)));
       if(flag) saveRun(x,{keep:true});
+      if(inspect(x.name,'normal').action==='refresh-base')
+        return withDeliveryLock(()=>refreshBase(x));
     });
+    if(refreshed) return refreshed;
     if(read(statePath(r)).phase!=='COMPLETED') native(r,'deliver');
   }
   return exclusive(id,cleanup);
@@ -288,5 +309,5 @@ export function main(op,id,flag,...extra){
 if(import.meta.main) try{
   const result=main(...process.argv.slice(2));
   console.log(JSON.stringify(result));
-  if(result.cleanupStatus==='BLOCKED'&&['resume','deliver'].includes(process.argv[2])) process.exitCode=2;
+  if(result.action==='blocked'||result.cleanupStatus==='BLOCKED'&&['resume','deliver'].includes(process.argv[2])) process.exitCode=2;
 }catch(e){console.log(JSON.stringify({error:reason(e)}));process.exitCode=1;}

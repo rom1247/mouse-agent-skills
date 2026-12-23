@@ -25,7 +25,7 @@ export function checklist(dir) {
 }
 
 function notes(root,flight) {
-  if(!flight?.dispatch) return [];
+  if(!flight?.dispatch||flight.operation==='repair') return [];
   if(!/^[a-f0-9-]{36}$/.test(flight.dispatch)) refuse('invalid-dispatch');
   const file=path.join(root,'work-'+flight.dispatch+'.jsonl');
   if(!fs.existsSync(file)) return [];
@@ -52,6 +52,8 @@ export function work(op,args,s,dir,root,save) {
     if(ids.some(id=>tasks.get(id)!==(held[b]?.checked?.includes(id)??false))) refuse('unexpected-check');
   }
   if(op==='begin') {
+    if(current.blockers?.some(b=>b.code==='shared-service')) refuse('shared-service');
+    if(current.refresh&&!current.requireDelivery) refuse(current.refresh.eligible?'refresh-base-required':'base-blocked');
     if(args.length>2||!arg||!['apply','resume-batches'].includes(current.action)) refuse('not-ready');
     const groups=arg.split(',');
     if(new Set(groups).size!==groups.length||groups.some(b=>!Object.hasOwn(s.batches,b)||
@@ -67,7 +69,8 @@ export function work(op,args,s,dir,root,save) {
     s.phase='APPLYING';
     s.executionStatus='RUNNING';
     save();
-    return {...s.inFlight,context,verification:commands(s,s.inFlight.tasks),resuming:groups.filter(b=>Object.hasOwn(held,b)).map(b=>held[b])};
+    const fixtures=[...new Set(Object.values(s.behaviors??{}).filter(b=>b.tasks.some(t=>s.inFlight.tasks.includes(t))).map(b=>b.fixture))];
+    return {...s.inFlight,context,fixtures,verification:commands(s,s.inFlight.tasks),resuming:groups.filter(b=>Object.hasOwn(held,b)).map(b=>held[b])};
   }
   const flight=s.inFlight;
   if(current.action!=='reconcile'||s.phase!=='APPLYING'||!flight?.dispatch||
@@ -157,6 +160,7 @@ export function facts(s,file,root) {
   const timings={taskRuns:0,coldRuns:0,starts:0,prepareMs:0,allocateMs:0,releaseMs:0,unreleased:0,
     springStarts:0,springMs:0,mysqlStarts:0,mysqlMs:0,flywayMs:0,wallMs:0,firstValidation:[],failures:[]};
   const timeline=[];
+  const retries=new Map();
   const flights=[...(s.workHistory??[]),s.inFlight].filter(Boolean);
   const builds={history:0,passedReceipts:[],intents:Object.create(null),dispatches:Object.create(null),classifications:Object.create(null),outcomes:Object.create(null),exceptions:[],runs:0,elapsedMs:0,failed:0,repeated:0,unreadable:0};
   for(const name of fs.readdirSync(root).filter(f=>/^maven-[\da-f-]+\.json$/.test(f))) {
@@ -176,7 +180,10 @@ export function facts(s,file,root) {
         if(r.environment.started) timings.starts++;
         if(!r.environment.released) timings.unreleased++;
         for(const k of ['prepareMs','allocateMs','releaseMs']) timings[k]+=r.environment[k]??0;
-      }else if(r.environment?.mode==='cold') timings.coldRuns++;
+      }else if(r.environment?.mode==='cold'){
+        timings.coldRuns++;
+        if(r.full) timings.coldFullRuns=(timings.coldFullRuns??0)+1;
+      }
       const intent=r.intent??'unknown';
       builds.intents[intent]=(builds.intents[intent]??0)+1;
       if(r.exitCode===0&&!r.verification?.issues?.length&&r.unchanged&&r.lastSummary?.[0]>0&&r.lastSummary.length===4&&r.lastSummary.slice(1).every(n=>n===0)&&r.xml?.length){
@@ -207,6 +214,10 @@ export function facts(s,file,root) {
         const key=JSON.stringify([r.source,r.commandDigest,r.fingerprint]);
         if(seen.has(key)) builds.repeated++;
         seen.add(key);
+        const group=key+':'+r.exitCode+':'+outcome;
+        if(!retries.has(group)) retries.set(group,{outcome,exitCode:r.exitCode,receipts:[],
+          next:r.exitCode?'maven-detail':'check-coverage-and-environment'});
+        retries.get(group).receipts.push(name);
       }
     } catch { builds.unreadable++; }
   }
@@ -234,6 +245,8 @@ export function facts(s,file,root) {
     x.resolved=Boolean(x.ruling?.reason&&passedAt.get(retest)>x.at&&(failedRows.get(x.name)??[]).every(matches));
   }
   builds.unresolved=builds.exceptions.filter(x=>!x.resolved).length;
+  builds.repeatedCommands=[...retries.values()].filter(g=>g.receipts.length>1);
+  timings.coldFullRuns??=0;
   const acceptance=status('.',path.dirname(file)+'/',root,s);
   return {...live,branchChanged:live.mainBranch!==s.mainBranch,baseChanged:live.mainHead!==s.baseSha,
     acceptance,policy:s.deliveryPolicy,blocker:s.blocker??null,builds,closedDispatches:s.workHistory?.length??0,deferredGroups:s.deferredGroups??{},

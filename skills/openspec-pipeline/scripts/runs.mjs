@@ -30,10 +30,16 @@ export function home(id){
   if(!/^[a-f0-9-]{36}$/.test(id)) refuse('invalid-run');
   return directory(path.join(registry(),id));
 }
+export function location(r,generation=0){
+  if(![0,1,2].includes(generation)) refuse('invalid-generation');
+  const name=r.name+(generation?'.refresh-'+r.runId+'-'+generation:'');
+  return {branch:'pipeline/'+name,root:path.join(r.main+'-wt',name)};
+}
 export function load(id){
   const r=read(path.join(home(id),'run.json'));
+  const expected=location(r,r.generation);
   if(r.runId!==id||r.common!==common()||r.creator!=='native-4.4'||!/^[a-zA-Z0-9][\w-]*$/.test(r.name)||
-    r.branch!=='pipeline/'+r.name||r.root!==path.join(r.main+'-wt',r.name)) refuse('run-mismatch');
+    r.branch!==expected.branch||r.root!==expected.root) refuse('run-mismatch');
   return r;
 }
 export function saveRun(r,fields){
@@ -73,7 +79,7 @@ export function owned(r){
 }
 export function checkState(r,s){
   if(s.runId!==r.runId||s.changeName!==r.name||s.worktreePath!==r.root||s.worktreeBranch!==r.branch||
-     s.baseSha!==r.base||s.mainBranch!==r.mainBranch) refuse('run-mismatch');
+     s.baseSha!==r.base||s.mainBranch!==r.mainBranch||s.generation!==r.generation) refuse('run-mismatch');
 }
 // An OS-backed SQLite write lock expires even if the host kills the process.
 export function exclusive(id,fn){

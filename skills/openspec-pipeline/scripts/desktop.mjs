@@ -1,4 +1,6 @@
 import {status} from './acceptance.mjs';
+import {diagnostics} from './diagnostics.mjs';
+import {load,owned,location,regular,stat} from './runs.mjs';
 import {deliveryCheck} from './delivery-check.mjs';
 // Read-only preflight for a native ZCode session. Never dispatch an agent or a CLI.
 import fs from 'node:fs';
@@ -51,16 +53,32 @@ export function inspect(change, mode, flag, ...extra) {
   if (process.env.PIPELINE_RUNNING) refuse('nested');
   const dir = 'openspec/changes/'+change+'/';
   const file = dir+'workflow-state.json';
-  const branch = 'pipeline/'+change;
+  let branch = 'pipeline/'+change;
   const trees = git('.','worktree','list','--porcelain','-z').split('\0\0')
     .filter(Boolean).map(entry=>{
       const [location,...fields] = entry.split('\0');
       return {root:location.slice('worktree '.length),fields};
     });
   const primary = fs.realpathSync(trees[0].root);
+  const retained=new Set();
+  const original=trees.find(t=>t.fields.includes('branch refs/heads/'+branch));
+  if(original&&original!==trees[0]){
+    const marker=path.join(git(original.root,'rev-parse','--absolute-git-dir'),'native-owner');
+    if(stat(marker)){
+      const r=load(regular(marker).toString());
+      if(r.name!==change||r.main!==primary) refuse('run-mismatch');
+      if(r.generation){
+        if(r.step==='done') return {root:primary,runId:r.runId,phase:'COMPLETED',action:'done',deliveryStatus:'MERGED'};
+        owned(r);
+        branch=r.branch;
+        for(let g=0;g<r.generation;g++) retained.add(location(r,g).root);
+      }
+      if(r.refreshing) retained.add(location(r,(r.generation??0)+1).root);
+    }
+  }
   const linked = trees.filter(tree=>tree.fields.includes('branch refs/heads/'+branch));
   if (linked.length > 1 || linked[0] === trees[0]) refuse('ambiguous-worktree');
-  if (trees.slice(1).some(tree=>tree !== linked[0] && fs.existsSync(path.join(tree.root,file))))
+  if (trees.slice(1).some(tree=>tree !== linked[0] && !retained.has(path.resolve(tree.root)) && fs.existsSync(path.join(tree.root,file))))
     refuse('ambiguous-worktree');
   const root = linked.length ? fs.realpathSync(linked[0].root) : primary;
   const cwd = fs.realpathSync(git('.','rev-parse','--show-toplevel'));
@@ -104,6 +122,9 @@ export function inspect(change, mode, flag, ...extra) {
   if (state.phase === 'COMPLETED') return {...result,action:'done'};
   const head=git(root,'rev-parse','HEAD');
   const cp=state.deliveryCheckpoint;
+  if(state.runId&&!cp) Object.assign(result,diagnostics(root,state,delivery,fingerprint(root,dir)));
+  if(delivery.refresh?.eligible&&head===state.baseSha)
+    return {...result,action:'refresh-base',digest:fingerprint(root,dir)};
   if(fs.existsSync(path.join(root,dir,'tasks.md'))){
     result.acceptance=status(root,dir,gitDir,state);
     if(['APPLIED','REGRESSION_PASSED','CODE_REVIEW_PASSED'].includes(state.phase)&&!result.acceptance.ready)
@@ -116,6 +137,8 @@ export function inspect(change, mode, flag, ...extra) {
   if (head !== state.baseSha) refuse('head-changed');
   const digest = fingerprint(root,dir);
   let action = actions[state.phase];
+  if(result.blockers?.some(b=>b.code==='shared-service')) action='prepare-local-environment';
+  else if(result.blockers?.some(b=>['regression-unverified','missing-gates'].includes(b.code))) action='revalidate';
   if (handoff && action === 'delivery-checks') action = 'handoff';
   if (!['await-confirmation','resolve-blocker'].includes(action)) {
     if (state.inFlight) action = 'reconcile';

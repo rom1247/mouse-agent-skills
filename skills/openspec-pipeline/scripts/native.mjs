@@ -1,5 +1,9 @@
-import {exclusive,owned,checkState,merging,merged,inventory,recordBuild,stat,regular} from './runs.mjs';
+import {exclusive,owned,checkState,merging,merged,inventory,recordBuild,stat,regular,load,home} from './runs.mjs';
 import {deliveryCheck} from './delivery-check.mjs';
+import {candidateGate,checkCandidate,advance} from './candidate-evidence.mjs';
+import {diagnostics,environmentRisks} from './diagnostics.mjs';
+import {baseline} from './baseline.mjs';
+import {repair} from './repair.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {randomUUID} from 'node:crypto';
@@ -30,12 +34,13 @@ function deliver(s,dir,file) {
   if([...tasks].some(([id,checked])=>!checked||!accepted.has(id))) refuse('unverified');
   requireEvidence(s,dir,path.dirname(databasePath()));
   const recovery=check.action==='recover-delivery';
+  if(s.runId) checkCandidate(load(s.runId),s,dir,recovery);
   if(!s.mainBranch||!s.baseSha||s.inFlight||(!recovery&&check.action!=='delivery-checks')||check.root!==fs.realpathSync('.')||
      !s.digest||s.digest!==(recovery?s.deliveryCheckpoint.digest:check.digest)||s.envBlockedTasks?.length!==0||s.blocker||
      Object.keys(s.deferredGroups??{}).length||
      !['strict','regression','reviewA','reviewB'].every(k=>s.gates?.[k]===s.digest)) refuse('unverified');
   const root=path.dirname(databasePath());
-  if(fs.existsSync('test-environment.json')||s.behaviors){
+  if(!s.runId&&(fs.existsSync('test-environment.json')||s.behaviors)){
     const proof=s.coldReceipt;
     if(!/^maven-[a-f0-9-]{36}\.json$/.test(proof?.name)||proof.digest!==s.digest||
        proof.map!==hash(JSON.stringify(s.behaviors??{}))) refuse('cold-regression-required');
@@ -125,8 +130,42 @@ function main(op,name,arg,...extra) {
   if(fs.existsSync(db)||fs.realpathSync(file)!==path.resolve(file)) refuse('wrong-workspace');
   const raw=fs.readFileSync(file,'utf8');
   const s=JSON.parse(raw.replace(/^\uFEFF/,''));
-  if(s.changeName!==name||s.worktreeBranch!=='pipeline/'+name||git('branch','--show-current').trim()!==s.worktreeBranch)
+  if(s.generation&&!stat(path.join(path.dirname(db),'native-owner'))) refuse('ownership-mismatch');
+  if(s.changeName!==name||s.worktreeBranch!==(s.generation?load(s.runId).branch:'pipeline/'+name)||git('branch','--show-current').trim()!==s.worktreeBranch)
     refuse('workspace-mismatch');
+  if(op==='initialize'){
+    if(!s.runId||!stat(path.join(path.dirname(db),'native-owner'))||s.deliveryCheckpoint||!arg) refuse('invalid-phase');
+    const input=JSON.parse((arg==='-'?fs.readFileSync(0,'utf8'):arg).replace(/^\uFEFF/,''));
+    if(!['normal','idle'].includes(input.mode)||!['zcode','codex','unknown'].includes(input.host)||
+      input.mode==='idle'&&input.host!=='zcode'||s.mode&&s.mode!==input.mode) refuse('invalid-host-mode');
+    if(!s.minimumReader){
+      const snapshot=path.join(home(s.runId),'original-state.json');
+      if(!stat(snapshot)) fs.writeFileSync(snapshot,raw,{flag:'wx',mode:0o600});
+    }
+    s.mode=input.mode;
+    s.modeSource=input.host;
+    s.minimumReader='4.7.0';
+    if(s.phase==='INIT') s.startedAt??=Date.now();
+    if(input.noMerge===true) s.deliveryPolicy='review';
+    if(input.fixedBase===true) s.fixedBase=true;
+    const id=input.session??process.env.PIPELINE_ZCODE_SESSION_ID??process.env.ZCODE_SESSION_ID;
+    const usage=id?metrics({...s,requireOverlap:true},[id]):null;
+    if(usage?.totals) s.hostSessionIds=[...new Set([...(s.hostSessionIds??[]),id])];
+    if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
+    save(file,s);
+    return {mode:s.mode,host:s.modeSource,registered:Boolean(usage?.totals),reason:usage?.reason??(!id?'no-confirmed-session':undefined)};
+  }
+  if(['candidate-gate','gate','advance','repair-begin','repair-check','repair-close','baseline'].includes(op)){
+    if(!s.runId||!stat(path.join(path.dirname(db),'native-owner'))||op!=='advance'&&!arg) refuse('invalid-phase');
+    const input=op==='advance'?{}:JSON.parse((arg==='-'?fs.readFileSync(0,'utf8'):arg).replace(/^\uFEFF/,''));
+    const result=op==='advance'?advance(s,dir):op.startsWith('repair-')?repair(op,s,dir,input):
+      op==='baseline'?baseline(s,dir,input):candidateGate(s,dir,input);
+    if(op==='repair-check') return result;
+    s.minimumReader='4.7.0';
+    if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
+    save(file,s);
+    return result;
+  }
   if(op==='environment'){
     if(['prepare','recover'].includes(arg)&&['COMPLETED','ABORTED','SPEC_PAUSED'].includes(s.phase)) refuse('inactive-change');
     return environment(arg);
@@ -165,7 +204,7 @@ function main(op,name,arg,...extra) {
       result={plans:schedule(s,s.routing)};
     }
     if(op==='session'){
-      const usage=metrics(s,[arg]);
+      const usage=metrics({...s,requireOverlap:Boolean(s.runId)},[arg]);
       if(usage.source==='unavailable') return usage;
       s.hostSessionIds=[...new Set([...(s.hostSessionIds??[]),arg])];
       result={registered:s.hostSessionIds.length};
@@ -183,8 +222,11 @@ function main(op,name,arg,...extra) {
     save(file,s);
     return result;
   }
-  if(op==='metrics') return metrics(s,arg?[arg,...extra]:s.hostSessionIds??[]);
-  if(op==='facts'&&arg===undefined) return facts(s,file,path.dirname(db));
+  if(op==='metrics') return metrics({...s,requireOverlap:Boolean(s.runId)},arg?[arg,...extra]:s.hostSessionIds??[]);
+  if(op==='facts'&&arg===undefined){
+    const result=facts(s,file,path.dirname(db));
+    return {...result,...diagnostics('.',s,result,fingerprint('.',dir))};
+  }
   if(dispatch) return work(op,arg===undefined?[]:[arg,...extra],s,dir,path.dirname(db),()=>{
     if(fs.readFileSync(file,'utf8')!==raw) refuse('state-changed');
     const {deliveryStatus,deliveryBlockers}=inspect(name,s.mode??'normal');
@@ -193,8 +235,10 @@ function main(op,name,arg,...extra) {
     save(file,s);
   });
   if(build) {
+    if(s.runId&&['verify-behavior','maven','maven-brief'].includes(op)&&environmentRisks('.').length)
+      refuse('shared-service');
     const host=process.env.PIPELINE_ZCODE_SESSION_ID??process.env.ZCODE_SESSION_ID;
-    if(op==='maven-init'&&host&&s.mode==='idle'&&metrics(s,[host]).totals)
+    if(op==='maven-init'&&host&&s.mode==='idle'&&metrics({...s,requireOverlap:Boolean(s.runId)},[host]).totals)
       s.hostSessionIds=[...new Set([...(s.hostSessionIds??[]),host])];
     let snapshot=fs.readFileSync(file,'utf8');
     return maven(op,arg===undefined?[]:[arg,...extra],s,dir,()=>{
@@ -208,12 +252,13 @@ function main(op,name,arg,...extra) {
     const boxes=[...list.matchAll(/^\s*[-*+]\s+\[([ xX])\]\s+([\d.]+)/gm)];
     const done=new Set((s.completedBatches??[]).flatMap(id=>s.batches?.[id]??[]));
     const completed=boxes.filter(m=>m[1]!==' '&&done.has(m[2])).map(m=>m[2]);
-    const stage=({INIT:'plan',ARTIFACTS_READY:'specReview',SPEC_PAUSED:'specReview',REVIEW_PASSED:'work',
-      APPLYING:'work',APPLIED:'regression',REGRESSION_PASSED:'reviewA',CODE_REVIEW_PASSED:'deliver',COMPLETED:'complete'})[s.phase]??'work';
-
     const now=Date.now();
     const live=deliveryCheck(fs.realpathSync(git('worktree','list','--porcelain','-z').split('\0')[0].slice(9)),s,
       s.deliveryPolicy==='review'||s.requireDelivery||s.delivery?.authorized===false);
+    const verified=s.runId?diagnostics('.',s,live,fingerprint('.',dir)):null;
+    const phase=verified?.verifiedPhase??s.phase;
+    const stage=({INIT:'plan',ARTIFACTS_READY:'specReview',SPEC_PAUSED:'specReview',REVIEW_PASSED:'work',
+      APPLYING:'work',APPLIED:'regression',REGRESSION_PASSED:'reviewA',CODE_REVIEW_PASSED:'deliver',COMPLETED:'complete'})[phase]??'work';
     const state=live.runStatus==='COMPLETED'?'done':live.runStatus==='RUNNING'?'running':'paused';
     const data={change:name,stage,state,completed,total:boxes.length,started:s.startedAt,updated:s.updatedAt??now,
       reason:s.stopReason,commit:s.mergedCommit,delivery:s.mergedCommit?'merged':live.deliveryStatus==='HELD'?'review':undefined,
@@ -223,8 +268,8 @@ function main(op,name,arg,...extra) {
     if(op==='event') {
       if(!/^(start|batch|stage|decision|test|pause|resume|finish)$/.test(arg??'')) refuse('event-type');
       if(['pause','finish'].includes(arg)) cleanupEnvironment(path.dirname(db));
-      const record={at:now,kind:arg,mode:s.mode,phase:s.phase,status:s.executionStatus,accepted:completed.length,
-        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,runId:s.runId,version:'4.6.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
+      const record={at:now,kind:arg,mode:s.mode,phase,recordedPhase:s.phase,status:s.executionStatus,accepted:completed.length,
+        total:boxes.length,checked:boxes.filter(m=>m[1]!==' ').length,base:s.baseSha,runId:s.runId,version:'4.7.0',runStatus:live.runStatus,deliveryStatus:live.deliveryStatus};
       for(const k of ['elapsedMs','passed','failed','baseline','inputTokens','outputTokens','mavenMs','mavenRuns'])
         if(Number.isSafeInteger(s.metrics?.[k])&&s.metrics[k]>=0) record[k]=s.metrics[k];
       if(s.runId&&arg==='finish'&&stat(log)&&regular(log).toString().split(/\r?\n/).filter(Boolean).some(line=>{
@@ -244,6 +289,8 @@ function main(op,name,arg,...extra) {
     const buildInfo=env&&arg!=='brief'?`Maven ${env.mavenVersion??'?'} · JDK ${env.javaVersion??'?'} · ${env.configMode??'待核实'} · Nexus ${env.nexusReachable==null?'未探测':env.nexusReachable?'可达':'未通过'} · ${env.executionMode} · ${env.reason}`:'';
     return {markdown:[arg==='brief'?summary.split('\n').slice(0,4).join('\n'):summary,counts,
       '运行 '+live.runStatus+' · 交付 '+live.deliveryStatus,
+      verified?'已核验 '+phase+' · 断点记录 '+s.phase:'',
+      ...(verified?.blockers??[]).filter(b=>!live.deliveryBlockers.some(x=>x.code===b.code)).map(b=>b.code),
       ...live.deliveryBlockers.map(b=>b.code+' '+(b.count??b.expected??'')),
       ...(arg==='detail'?live.nextSteps:[]),buildInfo,tests,
       arg==='detail'?'本地断点 · '+s.phase+' · '+(s.mode==='idle'?'闲时':'普通'):''].filter(Boolean).join('\n\n')};
@@ -261,6 +308,7 @@ function guarded(op,name,...args){
   if(!stat(owner)) return main(op,name,...args);
   return exclusive(regular(owner).toString(),r=>{
     if(r.root!==fs.realpathSync('.')||name!==r.name) refuse('run-mismatch');
+    if(r.refreshing) refuse('refresh-pending');
     owned(r);
     const file=path.join('openspec','changes',name,'workflow-state.json');
     checkState(r,JSON.parse(regular(file).toString().replace(/^\uFEFF/,'')));

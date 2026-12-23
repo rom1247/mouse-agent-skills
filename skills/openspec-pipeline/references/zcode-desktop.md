@@ -11,6 +11,15 @@
 - reconcile 核实 inFlight、diff、勾选和真实测试，优先补未验项。revalidate 对比摘要，按影响回退至规格对账或受影响批次并复验。不能直接更新指纹放行。旧格式没有批次映射时先核清再迁移。
 - await-confirmation 等待用户已指定的规格卡点放行。resolve-blocker 仅在阻塞已解决且轮数允许时恢复。done 只报告，核对历史提交。检测到提交通知或 deliveryCheckpoint 时先核验实际提交树、父提交、主分支和工作区，已合回只补记结果，提交未合回按下文恢复，不重复提交。
 
+## 隔离更新
+
+每次正式启动、批次收口和交付前重读 desktop 与 facts。仅查询保持只读。保留策略、固定基线（fixedBase=true）、无 runId 和交付恢复不得自动更新。先结束在途写入并核对检查点。若 action=refresh-base 或 refresh.eligible=true，由主代理在主区运行 `node S/finalize.mjs refresh-base RUN_ID`。若只有 BASE_CHANGED 且尚未登记文件清单，脚本只接收已映射文件和本变更规格。遇 refresh-scope 逐项核对实际改动和授权范围，确认后登记 deliveryFiles 再试，禁止直接照抄未列文件。
+
+1. 仅 action=review-spec 才切到返回的 root、branch。原树保留只读，不能复用其回执。若返回 blocked、错误或冲突路径，保留现场并报告。每次运行最多更新两次，不重置修复轮次。闲时不弹窗、不等待用户，不清理原树或主区文件。
+2. 对照 upstream、overlap、files 检查上游接口、配置、测试和规格，完成独立规格对账。以下登记命令均在新树运行，用当前 desktop.digest，发送 JSON 至 `node S/native.mjs candidate-gate NAME -` 的标准输入。先登记 `{"gate":"spec","digest":"…","evidence":"对账依据"}`。脚本重跑严格校验。重新登记 criteria、环境和验证证据，核对已完成批次后续跑剩余任务。
+3. 编码结束和每轮修复后，以新摘要依次登记 strict、regression、reviewA、reviewB。strict 示例为 `{"gate":"strict","digest":"…"}`。Maven 项目先做受影响行为复测、受管冷全量及 cold-check，再登记 regression。非 Maven 项目另传实际回归 evidence。首版对新候选统一重新双审，分别提交 `{"gate":"reviewA","digest":"…","passed":true,"dispatch":"独立派发 ID","evidence":"审查范围与结论"}`。禁止自行补写阶段和四门。任何门失败不得推进。
+4. 重新生成报告与精确交付清单，继续从主区按原 runId 执行 finalize deliver。该入口检测到目标前进时也会准备候选。返回 review-spec 时从第 1 步继续，返回 refresh-base 时重新预检并按剩余额度执行。只有 deliveryStatus=MERGED 才表示合回成功。存在 deliveryCheckpoint 时只走下方恢复协议。status.history 列出保留的旧树。交付后的清理状态仅涵盖最终候选，原树仍含未提交文件，须单列报告。
+
 ## 4.1 隔离准备和交付恢复
 
 默认 Pre-apply 已建树，读到 specCheckpoint 按 action 续接，不再 bind。首次实施时写入真实 mode 和策略，保留旧限制。preparingSpecs 仍在时先确认准备进程已结束，未通过对账不进入编码。首次派发前和停止时展示 deliveryBlockers、nextSteps 和上次 stopReason。只在受控更新时保存 observedAt 和现场交付状态。运行结束、保留交付和已合回分别报告。
@@ -31,7 +40,7 @@ Maven 预检会核验显式环境变量 PIPELINE_ZCODE_SESSION_ID 或 ZCODE_SESS
 ## 原子检查点与卡片
 
 - 仅主代理在目标树写 workflow-state.json，同目录临时文件原子替换，保留未知字段。维护 mode、modeSource、requireDelivery（预检返回）、deliveryPolicy（review 或 ff-only）、startedAt/updatedAt（毫秒）、executionStatus（PREPARING、RUNNING、PAUSED、BLOCKED、INTERRUPTED、FINISHED）、stopReason 和业务 phase。不要仅凭 APPLYING 宣称仍在运行。
-- 编码用 [原生检查点](context.md#原生检查点)。仅主代理写 workflow-state.json，子代理 note 仅记录线索。其余阶段派发或独立测试前保存 inFlight，保留上次验证的 digest，修复前先计次。返回后检查范围和真实报告，核实摘要变化仅属于本次动作，原子写阶段、摘要、轮次并清空 inFlight。每位审查员结束即保存。异常退出按 reconcile 恢复。
+- 编码用 [原生检查点](context.md#原生检查点)。仅主代理写 workflow-state.json，子代理 note 仅记录线索。登记任务的门禁和修复由[4.7 原生协议](gates.md)维护，禁止手写 inFlight、门禁或轮次。每位审查员结束即保存。异常退出按 reconcile 恢复。
 - 事件点执行 `node S/native.mjs event NAME start|resume|batch|stage|decision|test|pause|finish`（每次一个事件）。metrics 填本事件可核实的 elapsedMs、passed、failed、baseline、mavenMs、mavenRuns、inputTokens、outputTokens，不明则省略，勿重复累加。按返回 log 路径汇总报告。决策证据另存本地报告。
 - 用 `node S/native.mjs card NAME brief|standard|detail` 渲染，直接展示返回的 markdown。启动与阶段切换 standard，每次派发验收后 brief，暂停/交付 detail。说明任务勾选和已验收的区别。显示实际恢复安排、待办和报告链接。避免重复工具日志。CLI 使用 progress.mjs，Web 看板仍只读 SQLite。
 
@@ -42,7 +51,7 @@ Maven 预检会核验显式环境变量 PIPELINE_ZCODE_SESSION_ID 或 ZCODE_SESS
 ## 交付协议
 
 1. 预检 handoff 或 --no-merge 只留报告、树和 CODE_REVIEW_PASSED，记录 review 策略。delivery-checks 才可继续。核对用户范围、测试、审查、修复、挂起、当前文件及已确认豁免。未完成任务回实施阶段。
-2. 在最终内容上分别记录 gates.strict、gates.regression、gates.reviewA、gates.reviewB，值为各项通过时的 desktop digest，严禁填入未验证的新摘要。指纹变化须复验或按验证规则证明同等覆盖，记录依据。报告不参与摘要。逐门记录证据来源（命令和回执或审查结论、范围、时刻）与核验时摘要，切勿用当前 digest 批量补齐。regression 引用最后一次有效回执，报告和状态共用该来源。以 deliveryFiles 精确列出本次全部待交付文件含报告，禁止状态、本地配置及无关修改。
+2. 登记任务由 gate 写入四门，交付前执行 advance 复核。旧树无登记时保留旧版证据和交付策略，缺证据先补验。指纹变化须复验或按验证规则证明同等覆盖，记录依据。报告不参与摘要。逐门记录证据来源（命令和回执或审查结论、范围、时刻）与核验时摘要，切勿用当前 digest 批量补齐。regression 引用最后一次有效回执，报告和状态共用该来源。以 deliveryFiles 精确列出本次全部待交付文件含报告，禁止状态、本地配置及无关修改。
 3. 再取 facts，同时报告所有已发现阻塞。主区未提交与基线移动分开处理，禁止承诺清理或提交后一定能直接合回。核实解除后再清对应 blocker。只有 recordedStep 真实存在且 Git 现场吻合才写 prepared 或 committed。未列文件逐一核实，禁止直接把 unlisted 当白名单。无阻塞时停止所有子代理和构建，退出待删除目录，登记树从主区执行 `node S/finalize.mjs deliver RUN_ID`。无登记的旧树从目标树根执行 `node S/native.mjs deliver NAME`。共享仓库锁、主分支及基线、干净主目录、范围、检查点、正常提交钩子、提交树和 ff-only 均通过后才报告成功。不自动 push、rebase、强制解锁或绕过脚本。delivery-busy 时等待现有交付结束后重新核查，遗留锁须先核实所有者。其他错误保留现场和明确原因。
 4. 登记树由 finalize 写 finish 和清理事件，按下文检查终态。无登记的旧树返回 merged 后记录 finish 事件和终卡，保留工作树。禁止通过手动删除绕过检查。SQLite 树保留审计记录。
 

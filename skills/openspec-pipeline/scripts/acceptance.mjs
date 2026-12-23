@@ -1,3 +1,4 @@
+import {evidenceMethod} from './methods.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import {hash,refuse} from './workspace.mjs';
@@ -12,6 +13,20 @@ function read(root,file){
 }
 function sources(root,dir){
   const inputs=['AGENTS.md','CLAUDE.md','openspec/config.yaml',...['tasks','proposal','design','explore'].map(n=>dir+n+'.md')];
+  // 入口不变时，专项约束也可能已修改。只纳入规则文档，忽略技能和安装记录。
+  function addRules(relative){
+    const folder=path.resolve(root,relative);
+    if(!fs.existsSync(folder)) return;
+    if(fs.realpathSync(folder)!==folder) refuse('invalid-rules-path');
+    for(const name of fs.readdirSync(folder).sort()){
+      const file=relative+'/'+name;
+      const info=fs.lstatSync(path.join(root,file));
+      if(info.isSymbolicLink()) refuse('invalid-rules-path');
+      if(info.isDirectory()) addRules(file);
+      else if(/\.md$/i.test(name)) inputs.push(file);
+    }
+  }
+  addRules('.agents/rules');
   const specs=path.join(root,dir,'specs');
   if(fs.existsSync(specs)){
     if(fs.realpathSync(specs)!==path.resolve(specs)) refuse('invalid-spec-path');
@@ -73,7 +88,7 @@ function verify(root,gitDir,s,a,e){
       r.change!==s.changeName||r.base!==s.baseSha||r.exitCode!==0||r.unchanged!==true||
       r.fingerprint!==s.buildEnvironment?.fingerprint||!r.fingerprint||!r.xml?.length||
       !(r.lastSummary?.[0]>0)||r.lastSummary.length!==4||r.lastSummary.slice(1).some(n=>n!==0)||
-      !Array.isArray(r.methods)||!r.methods.includes(e.method)||!a.files.every((f,i)=>r.inputs?.[f]===signatures[i]))
+      !evidenceMethod(root,e.method,r.methods)||!a.files.every((f,i)=>r.inputs?.[f]===signatures[i]))
       refuse('unverified-receipt');
     signatures.push(hash(raw));
   }

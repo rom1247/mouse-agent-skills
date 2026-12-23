@@ -4,7 +4,7 @@ description: 把 OpenSpec 纪律配置装进项目：探测技术栈，生成 op
 license: MIT
 metadata:
   author: yyl
-  version: "2.2.0"
+  version: "2.3.0"
 ---
 
 # OpenSpec Bootstrap
@@ -19,7 +19,13 @@ metadata:
 
 设计级别决定模板。实施复杂度决定哪些工作可在同一上下文连续推进，验证风险决定独立复验范围。默认按业务结果规划数字任务，逐场景关联验证，允许同一行为组内合并同阶段测试。保留测试先行、权限与事务等风险验证。走查模式给出步骤和预期。Java 项目仅在 Maven 构建时加入原生流水线入口提示。
 
-升级 1.x 时检查 plan 中的 previousKey、action 和 warnings。原条目与上次托管指纹一致才自动升级。项目改写或未托管的旧规则保留并提示，不能据此声称新版已生效。用户明确要求项目适配时，定向调整冲突项、保留项目红线和自定义模板，重新 plan 并通过 openspec instructions 核对下发。只改现有 config.yaml 时不顺带创建 bootstrap.json 或替换模板，不改已生成的变更。
+升级时检查 plan 中的 previousKey、action 和 warnings。即使旧条目与托管指纹一致，已有规则的更新、恢复、删除、合并和范围变化也先让用户决策。项目改写或未托管的旧规则保留并提示，不能据此声称新版已生效。只改现有 config.yaml 时不顺带创建 bootstrap.json 或替换模板，不改已生成的变更。
+
+## Java 项目规则联动
+
+同级安装 project-rules 时，Java 服务初始化和升级默认在四个子命令都传 `--project-rules`。只改 OpenSpec、用户明确跳过项目规则、缺少同级技能或非 Java 项目时不用该开关，说明未联动。旧 CLI 路径会自动更新未改过的托管内容，遇到 update、模板更新、旧键迁移或恢复时必须先展示并取得确认，否则不执行 apply。仅迁移项目指令时用同级 project-rules 单独运行。
+
+联动时读取同级 `project-rules/SKILL.md`，遵守其迁移和二次确认流程。检查 projectRules.facts、legacy、changes、pending、errors、warnings 和顶层 conflicts。旧入口和每个删除都单独询问，确认所有独有规则已在新位置保留。新文件存在语义冲突也须询问。projectRules 决策放入同一 --decisions 文件的 projectRules 数组，和原 rules、devCompose 分开。重新 plan 后仅在 projectRules.status 为 READY、conflicts 为空且其他变更均获授权时 apply。禁止组合 --replace。汇报保留的旧入口、容量、实际写入及待验证项。
 
 ## 输入
 
@@ -40,7 +46,16 @@ metadata:
 
 - **`scripts/bootstrap.mjs`** — 四个子命令 `detect`、`plan`、`apply`、`verify`，结果都是 JSON，`--help` 看用法。零依赖，不提问，`plan` 不写文件。
 
-下文 S 代表当前加载的 SKILL.md 所在目录。执行前替换为实际绝对路径，保留引号。交互时用当前宿主可用的提问工具，缺少工具时直接在对话中询问。
+下文 S 代表当前加载的 SKILL.md 所在目录。执行前替换为实际绝对路径，保留引号。交互时按下方选择题约定收集决策。
+
+### 交互选择题
+
+用户已明确的决定、可靠探测结果和仍有效的历史选择直接采用。其余需要选择时，必须优先调用宿主的可点选提问工具。ZCode 和 Claude Code 用 `AskUserQuestion`，Codex 用当前会话提供的 `request_user_input` 或 `request_user_input_async`。按实际工具参数调用，只有交互会话缺少可用工具时才用文字列出编号选项。不要让用户手写 JSON、参数或规则 ID。
+
+- 技术栈或栈选项有歧义时，把候选值和简短说明做成单选题。
+- 每条规则冲突一题，题目说明规则名和影响，选项为「保留项目规则」「采用新版」「合并后确认」。选合并后先拟好文案，再让用户点选「采用合并稿」「继续调整」「保留原文」。普通项较多时可先询问「逐条选择」「全部保留」「全部采用新版」，批量决定仅涵盖已展示的普通项，排除红线和手工处理项。
+- 开发环境单独一题，选项为「生成推荐配置（列出实际服务）」「自选中间件」「跳过」。自选时用多选；仅支持单选时列「仅 MySQL」「仅 Redis」「两者都选」。已有托管配置需要更新时改问「保留现状」「按预览更新」「自选中间件」。
+- 能合并提问时把独立问题放在同一轮，超过宿主限制就分批。等用户实际提交后再将答案映射为下文的决策文件。取消、未答、预选均不代表授权，不执行依赖该答案的写入。
 
 ## 流程
 
@@ -127,4 +142,4 @@ node "S/scripts/bootstrap.mjs" verify "<目标>" [--change <已有的 change 名
 
 - 只改上述托管文件、计划内的测试适配和明确选择的开发文件。列明 devCompose.status、changes 和 validation。仅校验生成的配置，不启动容器、不拉镜像、不写真实密码。列明 testEnvironment.changes、excluded 和 reason。READY 表示结构已就绪，按 test-environment 的步骤另验定向复用与冷全量。REVIEW_REQUIRED 或 UNSUPPORTED 时不强制启用。已有 change 和 specs 保持原样，不动 `openspec config profile`。
 - 技术栈、profile、选装模块、是否覆盖，都由用户或探测决定；`--replace` 必须有用户的明确要求
-- 项目的 AGENTS.md（分层规范、红线）是独立工作，本技能不生成
+- 仅联动 project-rules 时管理项目 AGENTS.md、细则和独立指纹。任何旧入口删除必须由用户明确逐项选择。

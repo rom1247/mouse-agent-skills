@@ -4,7 +4,7 @@ description: 使用 openspec-pipeline 跑完整流水线、在 Codex 普通会�
 license: MIT
 metadata:
   author: yyl
-  version: "4.6.0"
+  version: "4.7.0-rc.1"
 ---
 
 # OpenSpec Pipeline
@@ -71,7 +71,7 @@ Maven 预检返回 testEnvironment。READY 可使用已登记的定向测试，A
 }
 ```
 
-`phase` 合法枚举与断点入口（**严格按 `phase` 续跑，不重做已完成阶段**）：
+`phase` 合法枚举与断点入口（已登记的原生任务按 `verifiedPhase` 和 `action` 续跑，旧记录缺证据先补验）：
 
 | `phase` | 含义 | 续跑入口 |
 |---|---|---|
@@ -92,7 +92,7 @@ Maven 预检返回 testEnvironment。READY 可使用已登记的定向测试，A
 
 1. 用户指定或用 `openspec list --json` 唯一定位 change。不能唯一定位则列出候选并结束。先做只读预检。只查状态到此为止。
 2. 检查已确认决策和前置规格。**`preApply: true` 优先走[文档断点交接](references/zcode-desktop.md#文档断点交接)**，不得初始化 INIT 或照搬主目录状态。其余新建时先按下文 2.0 建树并同步产物，再在树内初始化 INIT，保存目标分支与基线。所有宿主执行 2.0 仅一次。已有断点按预检恢复，不能重新初始化、丢失历史修复轮数或覆盖其他写入者。
-3. 在树内先执行 `node S/native.mjs facts NAME` 提前记录主区交付阻塞和重叠路径。仅交付受阻时仍可隔离开发，禁止自动清理或改基线。检查并自动准备依赖，按 [上下文与测试](references/context.md) 建立索引、变更摘要和测试基线。每次启动记录模式、来源、交付策略和运行状态，展示启动卡。闲时记录耗时，不估算截止时间、不因窗口提前停工。
+3. 已登记的原生任务在绑定后、首次构建前按[门禁协议](references/gates.md)运行 initialize、记录 start 或 resume。遇主区阻塞或共享服务风险，先处理可安全恢复项再派发。闲时需裁决时写断点、报告和终态卡后结束，禁止 AskUserQuestion 或等待回复。在树内先执行 `node S/native.mjs facts NAME` 提前记录主区交付阻塞和重叠路径。预检返回 refresh-base 或 facts 返回 refresh.eligible=true 时，执行[隔离更新](references/zcode-desktop.md#隔离更新)后再派发或交付。禁止手改基线、搬移主区文件或在原树 rebase。检查并自动准备依赖，按 [上下文与测试](references/context.md) 建立索引、变更摘要和测试基线。每次启动记录模式、来源、交付策略和运行状态，展示启动卡。闲时记录耗时，不估算截止时间、不因窗口提前停工。
 4. **Maven 项目**在第 3 步建立测试基线前执行[构建预检与复跑](references/maven.md)。每次启动和恢复都运行 `node S/native.mjs maven-init NAME`，已映射的行为优先按 begin.verification 调用 verify-behavior。未映射测试使用 `node S/native.mjs maven-brief NAME test -Dtest=类名`，保留相同工具链和最终冷全量。先核验中断现场的历史报告，防止新构建覆盖证据。环境失败只按协议恢复，禁止反复裸跑 mvn。
 
 ## Stage 1：收口 → 规格产物 → 上游对账（最多 2 轮修复）
@@ -112,7 +112,7 @@ Maven 预检返回 testEnvironment。READY 可使用已登记的定向测试，A
    - 复审后若 2 轮修复仍未清零 `严重 + 重要` → 置 `phase = "ABORTED"`，进 Stage 5 汇报等用户裁决。
 3. **可选人工卡点**：
    - 若 `pauseAfterSpec == true` → 置 `phase = "SPEC_PAUSED"`，落盘阶段报告并汇报 `design.md` 核心决策与 `tasks.md` 批次拆分，等待用户确认后重跑续接。
-   - 默认（`pauseAfterSpec == false`）→ 置 `phase = "REVIEW_PASSED"`，进入 Stage 2。
+   - 默认（`pauseAfterSpec == false`）→ 登记 spec 后进入 Stage 2。已登记原生任务含 Pre-apply 交接均按[门禁协议](references/gates.md)处理，禁止手填审查结果。
 
 ---
 
@@ -135,15 +135,15 @@ Maven 预检返回 testEnvironment。READY 可使用已登记的定向测试，A
 
 - 子代理在 worktreePath 内加载 openspec-apply-change，限定 changeName、授权任务组、规则、上下文增量和必要验证。完成一组即留证并继续下一组。涉及多个交付物的任务逐项核实后再勾选。不得扩展业务、删测或自行豁免。
 - 主代理复核本次 diff、验收映射和真实证据后确认检查点。环境自愈失败按任务记录 envBlockedTasks，仅推进无依赖工作。业务歧义保存 resumePhase、blocker 并 ABORTED。子代理异常先 reconcile，只有未验部分可重试一次，仍失败则 ABORTED。已用重试和修复轮次跨会话保留。
-- 全部非挂起项验收完成且没有 deferredGroups，且 facts.acceptance.ready 为 true 后置 APPLIED。挂起和部分完成必须在报告中区分，禁止合回。仍有 deferredGroups 时留在 APPLYING，待恢复后补齐。缺少必需文档不能因测试通过而勾选。
+- 全部非挂起项验收完成且没有 deferredGroups，且 facts.acceptance.ready 为 true 后登记 strict，成功才进入 APPLIED。挂起和部分完成必须在报告中区分，禁止合回。仍有 deferredGroups 时留在 APPLYING，待恢复后补齐。缺少必需文档不能因测试通过而勾选。
 
 ## Stage 3：确定性回归门禁（适配存量红基线）
 
 1. **必跑（硬门禁）** 同一轮由主代理统筹。需要全量时让能覆盖相关用例的一次最终运行同时提供两类证据，子代理不预跑相同全量。运行本次变更涉及的全部单测、切片测试与集成测试 → **必须 100% 通过**；失败则派修复子代理定位修复（最多 2 轮），仍失败置 `ABORTED`。
-2. **选跑（全量回归，按红基线差集判定）**：
-   - 若项目支持且需全量回归，闲时前台运行，其他模式可后台运行。等结果返回后再判定。
-   - **红基线差集口径**：若仓库存在已知存量失败用例，允许存量基线失败，但**本次变更引入的新增失败必须为 0**。
-3. 门禁通过 → 置 `phase = "REGRESSION_PASSED"`。
+2. **已登记原生 Maven 任务必跑最终冷全量**：
+   - 主代理通过 maven-brief 执行，等待结果，运行 cold-check。其他项目按约定范围提供真实回归证据。
+   - 有失败或跳过时仅接受[受管基线对照](references/gates.md)核实的存量差异。必跑项必须全绿。
+3. 通过后登记 regression。
 
 ---
 
@@ -162,9 +162,9 @@ Maven 预检返回 testEnvironment。READY 可使用已登记的定向测试，A
 3. **主代理过滤与白名单派发**：
    - 阻塞级：`openspec-verify-change` 的 `CRITICAL` + 实质 scope creep + 审查员 B 的阻塞级 Bug/红线违规；非阻塞级（`WARNING` 酌情纳入，`SUGGESTION` 直接放行）。
    - 逐条核对 `explore.md` 拍板表与 `design.md`：已拍板形态剔除出清单并记入 `state.waivers`（含理由）。
-   - **白名单为空 → 直接短路达标**，置 `phase = "CODE_REVIEW_PASSED"`。
+   - 分别登记 reviewA、reviewB 的裁决及证据，白名单为空且双审通过才进入 CODE_REVIEW_PASSED。
 4. **修复与增量复审**：
-   - 派修复子代理只修白名单条目，修完**必跑变更相关测试验证无回归**。
+   - 先执行 repair-begin，再派修复子代理只修白名单条目，执行 repair-check、受影响测试、repair-close。按[门禁协议](references/gates.md)重新严格校验与冷全量，再复审。
    - **第 2 轮复审（防死循环硬规则）**：按步骤 1 补齐新文件，审查员 B **仅审查本轮修复产生的新增 diff**，禁止反复翻旧账。
    - 经 2 轮修复后阻塞级仍未清零 → 置 `phase = "ABORTED"`，进 Stage 5 汇报。
 

@@ -29,6 +29,30 @@ class TestMirror(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
+    def test_comparable_worktrees_keep_distinct_local_fingerprints(self):
+        jdk = self.root / "jdk"
+        jdk.mkdir()
+        (jdk / "release").write_text("jdk-a")
+        results = []
+        for name in ("candidate", "base"):
+            tree = self.root / name
+            tree.mkdir()
+            os.chdir(tree)
+            Path("pom.xml").write_text("<project/>")
+            m.CONFIG.parent.mkdir()
+            m.CONFIG.write_text("--settings\n.mvn/settings.xml\n")
+            Path(".mvn/settings.xml").write_text("<settings/>")
+            with patch.dict(os.environ, {"JAVA_HOME": str(jdk)}):
+                info = m.inspect()[0]
+            with patch.dict(os.environ, {"JAVA_HOME": jdk.as_posix() + "/"}):
+                self.assertEqual(info["fingerprint"], m.inspect()[0]["fingerprint"])
+            results.append(info)
+        self.assertNotEqual(results[0]["fingerprint"], results[1]["fingerprint"])
+        self.assertEqual(results[0]["portableFingerprint"], results[1]["portableFingerprint"])
+        (jdk / "release").write_text("jdk-b")
+        with patch.dict(os.environ, {"JAVA_HOME": str(jdk)}):
+            self.assertNotEqual(results[1]["portableFingerprint"], m.inspect()[0]["portableFingerprint"])
+
     def test_config_is_not_mode(self):
         m.CONFIG.parent.mkdir()
         m.CONFIG.write_text("-B\n")

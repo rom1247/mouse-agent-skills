@@ -24,7 +24,7 @@ import process from 'node:process';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-export const VERSION = '2.2.0';
+export const VERSION = '2.3.0';
 export const DEFAULT_ASSETS_DIR = path.resolve(fileURLToPath(new URL('.', import.meta.url)), '..', 'assets');
 export const RULE_ARTIFACTS = ['proposal', 'specs', 'design', 'tasks'];
 export const CONFIG_REL = 'openspec/config.yaml';
@@ -859,11 +859,14 @@ function ruleDecisions(cli, state) {
       conflicts.push({id,reason:'ambiguous',manual:true});
       return {...hit,action:'blocked'};
     }
-    if (!['conflict','keep-unmanaged'].includes(hit.action)) {
+    if (cli.projectRules && hit.action==='update') hit.action='review-update';
+    if (cli.projectRules && hit.action==='add' && (managed?.[item.key] || managed?.[item.previousKey] || saved[id]))
+      hit.action='review-restore';
+    if (!['conflict','keep-unmanaged','review-update','review-restore'].includes(hit.action)) {
       delete saved[id];
       return hit;
     }
-    const current = hit.ex.text, proposed = item.text;
+    const current = hit.ex?.text ?? '', proposed = item.text;
     const currentHash = digest(current), proposedHash = digest(proposed);
     const previousKey = hit.previous ? item.previousKey : undefined;
     const choice = pending.get(id) ?? saved[id];
@@ -890,7 +893,7 @@ function ruleDecisions(cli, state) {
       if (action!=='keep') {
         const text=action==='merge'?choice.text:proposed;
         resolved.push({id,scope,item,text,previousKey,action});
-        return {...hit,action:'update',text};
+        return {...hit,action:hit.ex?'update':'add',text};
       }
     }
     return {...hit,action:'retained'};
@@ -923,7 +926,7 @@ export function mergeConfig(cfg, comp, prevManaged, decide = (_, ...args)=>match
   for (const item of comp.context) {
     const { ex, action, previous, text=item.text } = decide("context", ctxItems, item, prevManaged?.context);
     changes.context.push({ key: item.key, action, source: item.source, ...(previous ? { previousKey: item.previousKey } : {}) });
-    if (action === 'add') ctxAdd.push(item.text);
+    if (action === 'add') ctxAdd.push(text);
     else if (action === 'update') {
       need('context');
       if(cfg.context.inline) inlineText=text;
@@ -973,7 +976,7 @@ export function mergeConfig(cfg, comp, prevManaged, decide = (_, ...args)=>match
     for (const item of items) {
       const { ex, action, previous, text=item.text } = decide("rules/"+art, existing?.items ?? [], item, prevManaged?.rules?.[art]);
       changes.rules[art].push({ key: item.key, action, source: item.source, ...(previous ? { previousKey: item.previousKey } : {}) });
-      if (action === 'add') add.push(item.text);
+      if (action === 'add') add.push(text);
       else if (action === 'update') {
         need(`rules:${art}`);
         ops.push({ pos: ex.start, kind: 'edit', count: ex.end - ex.start + 1, lines: [`${' '.repeat(ex.indent)}- ${yamlScalar(text)}`] });
@@ -1366,6 +1369,16 @@ function runVerify(cli, assets) {
   const comp = compose(sel, assets);
   const missing = [];
   const modified = [];
+  const omitted = [];
+  function approvedOmission(scope,item) {
+    const choice=state.answers.decisions?.[scope+'/'+item.key];
+    if (cli.projectRules && choice?.choice==='keep' && choice.currentHash===digest('')
+        && choice.proposedHash===digest(item.text)) {
+      omitted.push(scope+'/'+item.key);
+      return true;
+    }
+    return false;
+  }
   function checkReplacement(scope, items, item) {
     if(!state.answers.replacements?.[scope+'/'+item.key]) return;
     const hits=items.filter(it=>findExisting([it],item.key) || (item.previousKey && findExisting([it],item.previousKey)));
@@ -1377,6 +1390,7 @@ function runVerify(cli, assets) {
     for (const item of comp.context) {
       checkReplacement('context',cfg.context?.items ?? [],item);
       const { ex } = matchItem(cfg.context?.items ?? [], item);
+      if (!ex && approvedOmission('context',item)) continue;
       if (!ex) missing.push(`context 缺少「${item.key}」`);
       else if (ex.text !== item.text) modified.push(`context「${item.key}」`);
     }
@@ -1384,6 +1398,7 @@ function runVerify(cli, assets) {
       for (const item of comp.rules[art]) {
         checkReplacement('rules/'+art,cfg.rules?.artifacts[art]?.items ?? [],item);
         const { ex } = matchItem(cfg.rules?.artifacts[art]?.items ?? [], item);
+        if (!ex && approvedOmission('rules/'+art,item)) continue;
         if (!ex) missing.push(`rules.${art} 缺少「${item.key}」`);
         else if (ex.text !== item.text) modified.push(`rules.${art}「${item.key}」`);
       }
@@ -1394,7 +1409,8 @@ function runVerify(cli, assets) {
     ok: missing.length === 0,
     missing,
     modifiedByProject: modified,
-    detail: missing.length ? '' : `计划内的 ${comp.context.length} 行 context 和 ${RULE_ARTIFACTS.reduce((s, a) => s + comp.rules[a].length, 0)} 条规则都在`,
+    omittedByDecision: omitted,
+    detail: missing.length ? '' : omitted.length ? `已确认跳过 ${omitted.length} 项` : `计划内的 ${comp.context.length} 行 context 和 ${RULE_ARTIFACTS.reduce((s, a) => s + comp.rules[a].length, 0)} 条规则都在`,
   });
   const vars = { ...assets.templateVars, ...(sel.stackDef.template_vars ?? {}) };
   const tplMissing = [];
@@ -1430,9 +1446,10 @@ function runVerify(cli, assets) {
         checks.push({ id: 'openspec-cli', ok: false, detail: `openspec instructions ${art} 的输出不是 JSON` });
         break;
       }
-      const want = art === 'apply' ? comp.context : comp.rules[art];
-      const hay = art === 'apply' ? [String(json.context ?? '')] : (json.rules ?? []).map(String);
       const scope=art==='apply'?'context':'rules/'+art;
+      const want = (art === 'apply' ? comp.context : comp.rules[art])
+        .filter(item=>!omitted.includes(scope+'/'+item.key));
+      const hay = art === 'apply' ? [String(json.context ?? '')] : (json.rules ?? []).map(String);
       const lack = want.filter(({key,previousKey,text})=>{
         if(state.answers.replacements?.[scope+'/'+key])
           return !hay.some(h=>h.includes(text)) || (previousKey && hay.some(h=>h.includes(previousKey)));
@@ -1461,6 +1478,10 @@ export function parseArgs(argv) {
   const opts = { _: [], set: {} };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
+    if (a === '--project-rules') {
+      opts.projectRules = true;
+      continue;
+    }
     if (a === '--replace') {
       opts.replace = true;
       continue;
@@ -1513,10 +1534,11 @@ const HELP = `openspec-bootstrap ${VERSION}：把 OpenSpec 纪律配置装进项
   --decisions <file>  按 conflicts 逐项选择 keep / replace / merge，可附 devCompose
   --replace           已有自定义配置时整体替换（默认按键增量合并）
   --tools <ids>       仅供拼初始化命令用，默认 agents
+  --project-rules     联动同级 project-rules，升级前审核已有规则
 
 输出：JSON 写到 stdout，错误写到 stderr。退出码 0 成功，1 输入有误，2 配置布局需要手动合并。`;
 
-function main(argv) {
+async function main(argv) {
   let result,cli;
   try {
     const [cmd, ...rest] = argv;
@@ -1543,10 +1565,24 @@ function main(argv) {
       if (!['plan','apply'].includes(cmd) || cli.replace) throw new CliError('--decisions 仅用于增量 plan/apply');
       cli.choices = JSON.parse(readText(cli.decisions));
       if (!cli.choices || typeof cli.choices !== 'object' || Array.isArray(cli.choices)
-          || Object.keys(cli.choices).some(k=>!['rules','devCompose'].includes(k))) throw new CliError('无效决策文件');
+          || Object.keys(cli.choices).some(k=>!['rules','devCompose'].includes(k) && !(cli.projectRules && k==='projectRules'))) throw new CliError('无效决策文件');
     }
     cli.tools ??= 'agents';
     const assets = loadAssets(cli.assets ? path.resolve(cli.assets) : DEFAULT_ASSETS_DIR);
+    let projectRules, inspectRules;
+    if (cli.projectRules) {
+      if (cli.replace) throw new CliError('--project-rules 禁止与 --replace 组合');
+      const url=new URL('../../project-rules/scripts/rules.mjs',import.meta.url);
+      if (!fs.existsSync(url)) throw new CliError('缺少同级 project-rules 技能');
+      const {run}=await import(url.href);
+      inspectRules = op => {
+        try { return run(op,cli.project,cli.choices?.projectRules); }
+        catch (e) { throw new CliError(e.message); }
+      };
+      projectRules=inspectRules(cmd==='apply'?'plan':cmd);
+      if (cmd==='apply' && projectRules.status!=='READY')
+        throw new CliError('项目规则未确认或无法校验，未写入，请重新 plan');
+    }
     const adapter = fileURLToPath(new URL('../../test-environment/scripts/project.mjs', import.meta.url));
     function inspect(op) {
       const child=spawnSync(process.execPath,[adapter,op,cli.project],{encoding:'utf8',windowsHide:true});
@@ -1576,6 +1612,8 @@ function main(argv) {
     } else if (cmd === 'plan') {
       result = computePlan(cli, assets).plan;
     } else if (cmd === 'apply') {
+      if (cli.projectRules && computePlan(cli,assets).plan.conflicts.length)
+        throw new CliError('OpenSpec 规则尚未确认，未写入，请重新 plan');
       result = runApply(cli, assets);
     } else {
       result = runVerify(cli, assets);
@@ -1583,6 +1621,7 @@ function main(argv) {
     if(cmd==='verify' && result.selection) {
       const preview=computePlan(cli,assets).plan;
       result.conflicts=preview.conflicts;
+      if (cli.projectRules && preview.conflicts.length) result.ok=false;
       result.devCompose=preview.devCompose;
     }
     result.devCompose ??= development(cli.project,cli.environment?.middleware,null,readState(cli.project).answers?.devCompose).result;
@@ -1597,6 +1636,14 @@ function main(argv) {
       }
     }
     if(result.devCompose.status==='INVALID') result.ok=false;
+    if (cli.projectRules) {
+      if (cmd==='apply' && result.ok!==false) {
+        projectRules=inspectRules('apply');
+        result.written.push(...projectRules.written);
+      }
+      result.projectRules=projectRules;
+      if (projectRules.ok===false) result.ok=false;
+    }
     if(cmd==='verify' && ['MODIFIED','UNSAFE'].includes(result.devCompose.status)){
       result.checks.push({id:'dev-compose',ok:false,detail:result.devCompose.status});
       result.ok=false;
@@ -1621,5 +1668,5 @@ function main(argv) {
 
 // ZCode 和 Claude 通过目录联接加载技能，argv 路径可能与模块的真实路径不同。
 if (import.meta.main) {
-  main(process.argv.slice(2));
+  await main(process.argv.slice(2));
 }

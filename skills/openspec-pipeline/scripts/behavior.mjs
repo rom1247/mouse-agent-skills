@@ -17,7 +17,9 @@ export function validateMap(s,map){
       if(typeof t?.method!=='string'||!method.test(t.method)||!Number.isSafeInteger(t.rows)||t.rows<1||
         !list(t.scenarios)||!t.scenarios.every(token)) refuse('invalid-test-map');
       if(t.red!==undefined&&(!Number.isSafeInteger(t.red?.failures)||t.red.failures<1||t.red.failures>t.rows||
-        !token(t.red.exception))) refuse('invalid-red');
+        !(token(t.red.exception)&&t.red.exceptions===undefined||
+          t.red.exception===undefined&&list(t.red.exceptions)&&t.red.exceptions.every(x=>
+            ['java.lang.AssertionError','org.opentest4j.AssertionFailedError'].includes(x))))) refuse('invalid-red');
       const indices=t.red?.failedRows;
       if(indices!==undefined&&(!Array.isArray(indices)||indices.length!==t.red.failures||
         indices.some((n,i)=>!Number.isSafeInteger(n)||n<1||n>t.rows||i>0&&n<=indices[i-1]))) refuse('invalid-red');
@@ -54,7 +56,7 @@ export function coverage(tests,rows={},phase='green'){
     const r=rows[t.method];
     if(!r||r.total!==t.rows||r.skipped||r.errors) issues.push(t.method+':coverage');
     else if(phase==='red'){
-      if(r.failures!==t.red.failures||r.exceptions?.length!==1||r.exceptions[0]!==t.red.exception||
+      if(r.failures!==t.red.failures||!r.exceptions?.length||r.exceptions.some(x=>!(t.red.exceptions??[t.red.exception]).includes(x))||
         t.red.failedRows&&JSON.stringify(t.red.failedRows)!==JSON.stringify(r.failedRows))
         issues.push(t.method+':red-mismatch');
     }else if(phase!=='mutation'&&r.failures) issues.push(t.method+':failure');

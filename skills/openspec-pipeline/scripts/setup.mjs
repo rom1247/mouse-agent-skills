@@ -8,7 +8,7 @@ const example={
   batches:{B1:['1.1']},
   criteria:{review:'spec review',items:[{id:'AC-DB-01',source:'S1',expected:'one row',kind:'test',group:'B1',tasks:['1.1'],files:['src/test/java/app/ApiIT.java']}]},
   behaviors:{create:{tasks:['1.1'],files:['src/test/java/app/ApiIT.java'],fixture:'mysql',risk:'ordinary',
-    tests:[{method:'app.ApiIT#create',rows:2,scenarios:['S1'],red:{failures:2,exception:'org.opentest4j.AssertionFailedError'}}]}},
+    tests:[{method:'app.ApiIT#create',rows:2,scenarios:['S1'],red:{failures:2,exceptions:['java.lang.AssertionError','org.opentest4j.AssertionFailedError']}}]}},
   schedule:{B1:{shared:['ApiIT'],query:['ApiIT#create']}},
   ruling:{receipt:'maven-<uuid>.json',reason:'failure cause and evidence',retest:'maven-<uuid>.json'}
 };

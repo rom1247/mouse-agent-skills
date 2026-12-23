@@ -122,11 +122,20 @@ def inspect():
     repo = (ur or gr or str(Path.home() / ".m2/repository")).replace(
         "$" + "{user.home}", str(Path.home()))
     env = {k: os.environ.get(k) for k in ("JAVA_HOME", "MAVEN_ARGS", "MAVEN_OPTS", "JAVA_TOOL_OPTIONS")}
+    if env["JAVA_HOME"]:
+        env["JAVA_HOME"] = os.path.normcase(str(Path(env["JAVA_HOME"]).resolve()))
     java = Path(env["JAVA_HOME"]) / "release" if env["JAVA_HOME"] else Path(shutil.which("java") or ".")
     files = [CONFIG, g, u, Path(".mvn/jvm.config"), Path(".mvn/extensions.xml"), Path("pom.xml"), exe, java]
     files.extend(sorted((exe.parents[1] / "lib").glob("maven-core-*.jar")))
-    fingerprint = digest(json.dumps([str(Path.cwd()), env, [(str(p), sha(p)) for p in files]]).encode())
-    info = dict(configMode=mode, localRepository=repo, fingerprint=fingerprint,
+    inputs = [env, [(os.path.normcase(str(p)), sha(p)) for p in files]]
+    def portable_path(p):
+        resolved = p.resolve()
+        if resolved.is_relative_to(Path.cwd()):
+            return os.path.normcase(str(resolved.relative_to(Path.cwd())))
+        return os.path.normcase(str(resolved))
+    portable = digest(json.dumps([env, [(portable_path(p), sha(p)) for p in files]]).encode())
+    fingerprint = digest(json.dumps([str(Path.cwd()), *inputs]).encode())
+    info = dict(configMode=mode, localRepository=repo, fingerprint=fingerprint, portableFingerprint=portable,
                 managed=MANIFEST.exists(), projectConfig=CONFIG.exists(), executionMode="offline"
                 if "-o" in tokens or "--offline" in tokens else "default",
                 systemMaven=str(exe), javaHome=env["JAVA_HOME"])

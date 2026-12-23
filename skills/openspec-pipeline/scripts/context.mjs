@@ -56,7 +56,7 @@ export function symbols(src){
 function purpose(f){
   if(/\.sql$/.test(f)) return 'migration';
   if(/(?:Base|Fixture|Helper|Support)\.java$/.test(f)) return 'fixture';
-  if(/(?:Test|IT)\.java$/.test(f)) return 'test';
+  if(/(?:Tests?|IT)\.java$/.test(f)) return 'test';
   if(/(?:Service|Controller|Repository)\.java$/.test(f)) return 'api';
   if(/\.md$/.test(f)) return 'rules';
   if(/(?:pom\.xml|gradle|package\.json)/.test(f)) return 'build';
@@ -88,7 +88,7 @@ export function indexProject(terms=[]){
   }
   const changed=[...new Set([...Object.keys(old),...Object.keys(entries)])].filter(f=>old[f]!==entries[f]);
   if(changed.length||!Object.keys(local).length) write(file,base,entries);
-  const matches=[],misses=[];
+  const matches=[],misses=[],missReasons=[];
   for(const term of terms){
     const [q,method]=term.toLowerCase().split('#');
     const hits=[];
@@ -96,13 +96,16 @@ export function indexProject(terms=[]){
       const isFile=path.basename(file).toLowerCase().includes(q);
       if(method&&!isFile) continue;
       const methods=item.symbols.filter(s=>s.name.toLowerCase().includes(method??q));
-      if((isFile&&!method)||methods.length) hits.push({file,purpose:item.purpose,symbols:(isFile&&!method?item.symbols:methods).slice(0,12)});
+      if((isFile&&!method)||methods.length) hits.push({file,digest:item.digest,purpose:item.purpose,symbols:(isFile&&!method?item.symbols:methods).slice(0,12)});
     }
-    if(!hits.length) misses.push(term);
+    if(!hits.length){
+      misses.push(term);
+      missReasons.push({term,reason:method&&Object.keys(entries).some(f=>path.basename(f).toLowerCase().includes(q))?'symbol-not-indexed':'no-source-match'});
+    }
     matches.push(...hits.slice(0,4));
   }
   return {file,base,entries:Object.keys(entries).length,reused,sharedHits,changed:changed.length,sample:changed.slice(0,12),
-    matches:matches.slice(0,20),misses,truncated:matches.length>20};
+    matches:matches.slice(0,20),misses,missReasons,truncated:matches.length>20};
 }
 export function publish(s){
   const {common}=locations();

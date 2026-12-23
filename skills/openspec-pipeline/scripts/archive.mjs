@@ -15,7 +15,7 @@ function projectBuild(b){
     commandDigest:sha(b.commandDigest),dispatch:code(b.dispatch),intent:code(b.intent),classification:code(b.classification),
     summary:b.lastSummary?.map(Number),outcome:code(b.diagnostic?.outcome),startup:numeric(b.startup),
     environment:{...numeric(b.environment),mode:code(b.environment?.mode),released:b.environment?.released===true,
-      started:b.environment?.started===true,migrations:sha(b.environment?.migrations)},
+      started:b.environment?.started===true,migrations:sha(b.environment?.migrations)},full:b.full===true,
     reports:b.xml?.map(x=>sha(x.hash)),issues:b.verification?.issues?.length,
     rows:Object.entries(b.rows??{}).map(([method,row])=>({method:hash(method),...numeric(row),
       failedRows:Array.isArray(row.failedRows)?row.failedRows.filter(Number.isSafeInteger):undefined})),
@@ -44,12 +44,17 @@ export function collect(r,s,stats={},usage={}){
   const timings=stats.builds?.timings;
   const confirmed=usage.sessions?.filter(x=>x.role==='main'&&s.hostSessionIds?.includes(x.id)).map(x=>hash(x.id))??[];
   const report={name:r.name,runId:r.runId,commit:sha(s.mergedCommit),base:sha(s.baseSha),tasks,
+    attempts:(r.history??[]).map(x=>({base:sha(x.base),target:sha(x.target),snapshot:sha(x.source),at:x.at})),
+    gateRecord:stat(path.join(home(r.runId),'candidate-'+(r.generation??0)+'.json'))?
+      hash(regular(path.join(home(r.runId),'candidate-'+(r.generation??0)+'.json'))):null,
     counts:{tasks:tasks.length,builds:builds.length,logs:logs.length,work:work.length,events:events.length},
     mavenMs:builds.reduce((a,b)=>a+b.elapsedMs,0),failed:builds.filter(b=>b.exitCode).length,
     timings:timings?{...numeric(timings),firstValidation:timings.firstValidation.map(numeric),
       failures:timings.failures.map(numeric)}:null,
     metrics:usage.totals?numeric(usage.totals):null,recorded:numeric(s.metrics),
-    host:{confirmed,source:code(usage.source),reason:code(usage.reason),...numeric(pick(usage,'asOf queueMs wallMs reviewMs deliveryMs uncached cacheRate')),
+    fullRuns:builds.filter(b=>b.full&&b.environment.mode==='cold').length,
+    regression:code(s.coldReceipt?.type)??(s.coldReceipt?'green':null),baselineProof:sha(s.coldReceipt?.proofHash),
+    host:{confirmed,source:code(usage.source),reason:code(usage.reason),...numeric(pick(usage,'asOf queueMs wallMs reviewMs finalReviewMs deliveryMs uncached cacheRate')),
       main:numeric(usage.roles?.main),child:numeric(usage.roles?.child)},
     gates:Object.fromEntries(['strict','regression','reviewA','reviewB'].map(k=>[k,sha(s.gates?.[k])])),
     acceptance:s.acceptance?.items?.map(i=>({id:code(i.id),kind:code(i.kind)})),reviews:numeric(s.reviewRounds)};

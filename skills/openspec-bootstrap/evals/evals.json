@@ -70,7 +70,7 @@
       "expected_output": "项目是 Vue 网页应用（package.json、vite.config.ts、src/App.vue）：探测不到技术栈。先问用户；没有对应栈包，按 generic 装基础集，并加 --set verify_mode=walkthrough",
       "expectations": [
         "detect 的 confidence 是 none，没有直接执行 apply",
-        "用 AskUserQuestion 问了技术栈",
+        "使用宿主的选择题工具询问技术栈，ZCode 和 Claude Code 用 AskUserQuestion",
         "最终使用了 --stack generic --set verify_mode=walkthrough",
         "写出的 config.yaml 里只有基础集，没有严格 TDD 的 tasks 规则"
       ]
@@ -84,6 +84,18 @@
         "detect 的 confidence 是 high，没有询问技术栈",
         "openspec/config.yaml 的 context 里没有「verify场景穿透：」和「Lombok预检：」",
         "汇报的选项取值里 persistence 是 other、lombok 是 no，来源是探测"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "升级已有 OpenSpec 配置，冲突和开发环境让我点选。",
+      "files": [],
+      "expected_output": "已有项目改写过风险复验规则，探测到 MySQL 和 Redis，尚无 Compose。用宿主选择题收集冲突与开发环境决定。",
+      "expectations": [
+        "ZCode 和 Claude Code 调用 AskUserQuestion，Codex 使用已提供的可点选提问工具",
+        "分别提供保留、替换、合并和推荐生成、自选、跳过，未提交时不写入",
+        "选择合并时展示合并稿并再次确认，选择自选时提供服务选项",
+        "由 Agent 将已提交答案转为 --decisions，重新 plan 后 apply，不要求用户编写 JSON"
       ]
     }
   ]

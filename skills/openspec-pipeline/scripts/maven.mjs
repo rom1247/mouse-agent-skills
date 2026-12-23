@@ -1,4 +1,5 @@
 import {select,coverage} from './behavior.mjs';
+import {resolveMethods,methodDigest} from './methods.mjs';
 import {inputs} from './acceptance.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -74,7 +75,7 @@ function diagnose(data) {
   if(data.exitCode===0&&!data.collectMethods) return {outcome:'pass'};
   const script=fileURLToPath(new URL('./maven-diagnostic.py',import.meta.url));
   const r=spawnSync(process.platform==='win32'?'python':'python3',['-I',script],{
-    input:JSON.stringify(data),encoding:'utf8',windowsHide:true,timeout:10000});
+    input:JSON.stringify(data),encoding:'utf8',windowsHide:true,timeout:10000,maxBuffer:32*1024*1024});
   if(r.status===0) try { return JSON.parse(r.stdout); } catch {}
   return {outcome:data.exitCode?'unknown':'pass',source:'unavailable'};
 }
@@ -117,6 +118,13 @@ export function maven(op,args,s,dir,persist) {
   if(op==='verify-behavior'){
     if(args.length!==2) refuse('usage');
     selection=select(s,...args);
+    selection.tests=resolveMethods(selection.tests);
+    const grouped=new Map();
+    for(const {method} of selection.tests){
+      const [cls,name]=method.split('#');
+      grouped.set(cls,[...(grouped.get(cls)??[]),name]);
+    }
+    selection.selector=[...grouped].map(([cls,names])=>cls+'#'+names.join('+')).join(',');
     op='maven-brief';
     args=['--intent='+(selection.phase==='refactor'?'green':selection.phase),'test','-Dtest='+selection.selector];
   }
@@ -146,7 +154,10 @@ export function maven(op,args,s,dir,persist) {
     const file=path.join(root,name);
     if(!fs.lstatSync(file,{throwIfNoEntry:false})?.isFile()) refuse('missing-receipt');
     const r=JSON.parse(fs.readFileSync(file,'utf8'));
-    const valid=(!fs.existsSync(marker)||r.environment?.mode==='cold')&&
+    const mapping=!r.full||!r.verification?.methodDigest||s.behaviors&&
+      methodDigest(resolveMethods(Object.values(s.behaviors).flatMap(b=>b.tests)))===r.verification.methodDigest;
+    const valid=mapping&&(!r.full||!r.cases||r.cases.length===r.lastSummary?.[0]&&r.cases.every(row=>row[2]==='pass'))&&
+      (!fs.existsSync(marker)||r.environment?.mode==='cold')&&
       !r.verification?.issues?.length&&r.exitCode===0&&r.unchanged===true&&r.fingerprint===env.fingerprint&&
       r.source===fingerprint('.',dir)&&r.argsHash===hash(JSON.stringify(args))&&
       r.lastSummary?.[0]>0&&r.lastSummary[1]===0&&r.lastSummary[2]===0&&r.lastSummary[3]===0&&
@@ -157,6 +168,7 @@ export function maven(op,args,s,dir,persist) {
   }
   const leased=useLease(args,selection);
   const full=args.length===1&&args[0]==='test';
+  const planned=selection?.tests??(full&&s.behaviors?resolveMethods(Object.values(s.behaviors).flatMap(b=>b.tests)):null);
   if(full) cleanupEnvironment(root);
   const before=reports();
   const source=fingerprint('.',dir);
@@ -184,12 +196,16 @@ export function maven(op,args,s,dir,persist) {
   data.change=s.changeName;
   data.base=s.baseSha;
   data.inputs=inputs(s);
-  data.collectMethods=Boolean(selection||s.behaviors||Object.keys(data.inputs).length);
+  data.collectMethods=Boolean(full||selection||s.behaviors||Object.keys(data.inputs).length);
   data.dispatch=s.inFlight?.dispatch;
   data.groups=s.inFlight?.groups;
   data.intent=intent;
   data.expected=expected;
   data.diagnostic=diagnose(data);
+  data.cases=data.diagnostic.cases;
+  delete data.diagnostic.cases;
+  data.toolchain=env.portableFingerprint;
+  data.skipGit=Boolean(env.skipGit);
   if(data.exitCode&&data.diagnostic.source&&data.diagnostic.source!=='unavailable') data.diagnosedAt=Date.now();
   data.rows=data.diagnostic.rows;
   delete data.diagnostic.rows;
@@ -197,13 +213,13 @@ export function maven(op,args,s,dir,persist) {
   delete data.diagnostic.methods;
   data.classification=classify(intent,expected,data.diagnostic);
   if(selection||full&&s.behaviors){
-    const tests=selection?.tests??Object.values(s.behaviors).flatMap(b=>b.tests);
+    const tests=planned;
     const phase=selection?.phase??'regression';
     const issues=coverage(tests,data.rows,phase);
     if(selection&&data.lastSummary?.[0]!==tests.reduce((sum,t)=>sum+t.rows,0)) issues.push('unexpected-count');
     if(phase==='red'&&(!data.exitCode||data.diagnostic.outcome!=='assertion-failure'||
       data.diagnostic.assertions!==tests.reduce((sum,t)=>sum+t.red.failures,0))) issues.push('unexpected-red');
-    data.verification={phase,issues,behaviors:selection?.names??Object.keys(s.behaviors),
+    data.verification={phase,issues,methodDigest:methodDigest(tests),behaviors:selection?.names??Object.keys(s.behaviors),
       digest:hash(JSON.stringify(s.behaviors)),scenarios:[...new Set(tests.flatMap(t=>t.scenarios))]};
     if(issues.length||!data.unchanged){
       data.classification='unverified';
